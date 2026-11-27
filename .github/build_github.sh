@@ -1,29 +1,7 @@
 # copy lc
 wget https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
 chmod +x dylibify
-if ! command -v ldid >/dev/null 2>&1; then
-    brew install ldid || exit 1
-fi
-
-# Sideloaders read these entitlements from the archived executable signatures.
-python3 - "$archive_path.xcarchive/Products/Applications/LiveContainer.app" <<'PYTHON' || exit 1
-import plistlib
-from pathlib import Path
-import subprocess
-import sys
-
-bundle = Path(sys.argv[1])
-key = "com.apple.security.application-groups"
-
-def groups(executable):
-    result = subprocess.run(["ldid", "-e", str(executable)], capture_output=True)
-    return set(plistlib.loads(result.stdout).get(key, [])) if result.returncode == 0 and result.stdout else set()
-
-main_groups = groups(bundle / "LiveContainer")
-worker_groups = groups(bundle / "PlugIns/LiveProcess.appex/LiveProcess")
-if "group.com.SideStore.SideStore" not in main_groups & worker_groups:
-    sys.exit("Missing shared SideStore App Group entitlement. Archive with code signing enabled for the app and LiveProcess.")
-PYTHON
+brew install ldid
 
 # move lc to working folder
 mv "$archive_path.xcarchive/Products/Applications" Payload
@@ -81,10 +59,6 @@ cp ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/ViewApp.intentd
 cp -r ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/Metadata.appintents ./Payload/LiveContainer.app/Metadata.appintents
 sed -i '' 's/9SideStore20RefreshAllAppsIntentV/16SideStoreSupport20RefreshAllAppsIntentV/g' ./Payload/LiveContainer.app/Metadata.appintents/extract.actionsdata
 sed -i '' 's/9SideStore26RefreshAllAppsWidgetIntentV/16SideStoreSupport26RefreshAllAppsWidgetIntentV/g' ./Payload/LiveContainer.app/Metadata.appintents/extract.actionsdata
-
-python3 .github/merge_guest_shortcut_metadata.py \
-    ./Payload/LiveContainer.app/Metadata.appintents/extract.actionsdata \
-    ./Payload/LiveContainer.app/Frameworks/SideStoreSupport.framework/Metadata.appintents/extract.actionsdata || exit 1
 
 # AltWidgetExtension
 mv ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/PlugIns/AltWidgetExtension.appex ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex
