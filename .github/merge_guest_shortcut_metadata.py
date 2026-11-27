@@ -1,4 +1,4 @@
-"""Publish the host action and its entities alongside SideStore's shortcuts."""
+"""Publish the host actions and their entities alongside SideStore's shortcuts."""
 
 import json
 import sys
@@ -9,17 +9,17 @@ destination, framework = map(Path, sys.argv[1:])
 side_store = json.loads(destination.read_bytes())
 support = json.loads(framework.read_bytes())
 
-action_id = "RunGuestActionIntent"
-if action_id in side_store["actions"]:
-    raise ValueError(f"Action already exists: {action_id}")
-side_store["actions"][action_id] = support["actions"][action_id]
+for action_id in ("RunGuestActionIntent", "SetGuestActionParameterIntent"):
+    if action_id in side_store["actions"]:
+        raise ValueError(f"Action already exists: {action_id}")
+    side_store["actions"][action_id] = support["actions"][action_id]
 
 for section in ("entities", "queries"):
     # The SideStoreSupport framework declares the entities and queries for
-    # RunGuestActionIntent. The metadata keys are compiler generated.
+    # these shortcuts. The metadata keys are compiler generated.
     definitions = support[section]
     if not definitions:
-        raise ValueError(f"No {section} generated for {action_id}")
+        raise ValueError(f"No {section} generated for LC actions")
     existing = side_store.setdefault(section, {})
     for key, definition in definitions.items():
         if key in existing and existing[key] != definition:

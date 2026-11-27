@@ -260,6 +260,16 @@ struct LCSettingsView: View {
                     Text("lc.settings.dontSignDesc".loc)
                 }
 
+                if #available(iOS 17.0, *),
+                   let factory = NSClassFromString("LCGuestShortcutPresetController") as? NSObject.Type {
+                    Section {
+                        NavigationLink("Shortcut Presets") {
+                            LCShortcutPresetHost(factory: factory)
+                                .navigationTitle("Shortcut Presets")
+                        }
+                    }
+                }
+
                 Section {
                     Button {
                         clearNotifications()
@@ -713,4 +723,16 @@ struct LCSettingsView: View {
             }
         }
     }
+}
+
+
+private struct LCShortcutPresetHost: UIViewControllerRepresentable {
+    let factory: NSObject.Type
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let method = NSSelectorFromString("makeViewController")
+        return factory.perform(method)?.takeUnretainedValue() as? UIViewController ?? UIViewController()
+    }
+
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
