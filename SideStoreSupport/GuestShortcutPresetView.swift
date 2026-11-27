@@ -17,39 +17,61 @@ private struct GuestShortcutPresetView: View {
     @State private var name = ""
     @State private var error: String?
 
-    private struct ActionOption: Identifiable {
-        let id: String
-        let label: String
+    @State private var apps: [GuestShortcutCatalog.App] = []
+    @State private var appID = ""
+
+    private var actions: [GuestShortcutCatalog.Action] {
+        apps.first { $0.id == appID }?.actions ?? []
     }
 
     private var fields: [GuestShortcutField] {
-        GuestShortcuts.fields(for: actionID) ?? []
+        actions.first { $0.id == actionID }?.fields ?? []
     }
 
     var body: some View {
         Form {
             if let store = GuestShortcuts.presetStore {
                 Section {
-                    let actions = GuestShortcuts.apps().flatMap { app in
-                        app.actions.compactMap { action -> ActionOption? in
-                            guard GuestShortcuts.fields(for: action.id)?.isEmpty == false else { return nil }
-                            return ActionOption(id: action.id, label: "\(app.name) · \(action.name)")
+                    Picker("App", selection: $appID) {
+                        Text("Choose an App").tag("")
+                        ForEach(apps, id: \.id) { app in
+                            Text(app.name).tag(app.id)
                         }
                     }
-                    Picker("Action", selection: $actionID) {
-                        Text("Choose an Action").tag("")
-                        ForEach(actions) { action in
-                            Text(action.label).tag(action.id)
+                    .onChange(of: appID) { _, _ in
+                        actionID = ""
+                        options = [:]
+                        name = ""
+                    }
+                    if !appID.isEmpty {
+                        Picker("Action", selection: $actionID) {
+                            Text("Choose an Action").tag("")
+                            ForEach(actions, id: \.id) { action in
+                                Text(action.name).tag(action.id)
+                            }
+                        }
+                        .onChange(of: actionID) { _, _ in
+                            options = [:]
+                            name = ""
                         }
                     }
-                    .onChange(of: actionID) { _, _ in options = [:] }
+                    if !actionID.isEmpty && fields.isEmpty {
+                        Text("This action declares no parameters.")
+                            .foregroundStyle(.secondary)
+                    }
                     if !fields.isEmpty {
-                        TextField("Preset Name", text: $name)
                         ForEach(fields, id: \.id) { field in
                             input(for: field)
                         }
-                        Button("Save Preset") { save(to: store) }
-                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if fields.contains(where: { $0.kind.isEditable }) {
+                            TextField("Preset Name", text: $name)
+                            Button("Save Preset") { save(to: store) }
+                                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        if !GuestShortcuts.supportsBackground(actionID) {
+                            Text("Parameters are available. This action still needs a background adapter.")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 } header: {
                     Text("New Preset")
@@ -75,7 +97,10 @@ private struct GuestShortcutPresetView: View {
                 Text("The shared App Group is unavailable.")
             }
         }
-        .onAppear { presets = GuestShortcuts.presetStore?.list() ?? [] }
+        .onAppear {
+            apps = GuestShortcuts.apps()
+            presets = GuestShortcuts.presetStore?.list() ?? []
+        }
         .alert("Shortcut Presets", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) {
@@ -90,23 +115,29 @@ private struct GuestShortcutPresetView: View {
             get: { options[field.id] ?? "" },
             set: { options[field.id] = $0.isEmpty ? nil : $0 }
         )
+        let choices = field.kind.choices
+        let defaultLabel = choices.first { $0.id == field.defaultValue }?.label ?? field.defaultValue
         switch field.kind {
-        case .text:
-            TextField(field.label, text: value)
-        case .integer:
-            TextField(field.label, text: value, prompt: field.defaultValue.map { Text($0) })
-                .keyboardType(.numbersAndPunctuation)
-        case .boolean:
-            fieldPicker(field, choices: ["true", "false"], value: value)
-        case .choice(let choices):
-            fieldPicker(field, choices: choices, value: value)
+        case .text, .integer, .decimal, .url:
+            TextField(field.label, text: value, prompt: defaultLabel.map { Text($0) })
+                .keyboardType(keyboardType(for: field.kind))
+        case .boolean, .choice:
+            Picker(field.label, selection: value) {
+                Text(defaultLabel.map { "Default (\($0))" } ?? "Unset").tag("")
+                ForEach(choices) { choice in
+                    Text(choice.label).tag(choice.id)
+                }
+            }
+        case .unavailable(let reason):
+            LabeledContent(field.label, value: reason)
         }
     }
 
-    private func fieldPicker(_ field: GuestShortcutField, choices: [String], value: Binding<String>) -> some View {
-        Picker(field.label, selection: value) {
-            Text(field.defaultValue.map { "Default (\($0))" } ?? "Unset").tag("")
-            ForEach(choices, id: \.self) { choice in Text(choice).tag(choice) }
+    private func keyboardType(for kind: GuestShortcutField.Kind) -> UIKeyboardType {
+        switch kind {
+        case .integer, .decimal: return .numbersAndPunctuation
+        case .url: return .URL
+        default: return .default
         }
     }
 

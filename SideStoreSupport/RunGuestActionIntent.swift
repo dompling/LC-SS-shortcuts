@@ -25,26 +25,23 @@ enum GuestShortcuts {
            ) {
             apps.insert(sideStore, at: 0)
         }
-        apps.insert(GuestShortcutCatalog.App(id: testAppID, name: "LiveContainer", actions: [
-            GuestShortcutCatalog.Action(id: testActionID, key: "TestActionParameters", name: "Test Background Parameters", parameters: [])
-        ]), at: 0)
+        let testFields = [
+            GuestShortcutField(id: "text", label: "Text", kind: .text, required: true),
+            GuestShortcutField(id: "count", label: "Count", kind: .integer, defaultValue: "5"),
+            GuestShortcutField(id: "order", label: "Order", kind: .choice([.init("default"), .init("latest")]), defaultValue: "default"),
+            GuestShortcutField(id: "includeDetails", label: "Include Details", kind: .boolean, defaultValue: "false")
+        ]
+        let testAction = GuestShortcutCatalog.Action(id: testActionID, name: "Test Background Parameters", fields: testFields)
+        apps.insert(GuestShortcutCatalog.App(id: testAppID, name: "LiveContainer", actions: [testAction]), at: 0)
         return apps
     }
 
-    static func fields(for actionID: String) -> [GuestShortcutField]? {
-        switch actionID {
-        case "\(GuestShortcutCatalog.sideStoreID)//\(GuestShortcutCatalog.refreshKey)":
-            return []
-        case testActionID:
-            return [
-                GuestShortcutField(id: "text", label: "Text", kind: .text, required: true),
-                GuestShortcutField(id: "count", label: "Count", kind: .integer, defaultValue: "5"),
-                GuestShortcutField(id: "order", label: "Order", kind: .choice(["default", "latest"]), defaultValue: "default"),
-                GuestShortcutField(id: "includeDetails", label: "Include Details", kind: .boolean, defaultValue: "false")
-            ]
-        default:
-            return nil
-        }
+    static func supportsBackground(_ actionID: String) -> Bool {
+        actionID == testActionID || actionID == "\(GuestShortcutCatalog.sideStoreID)//\(GuestShortcutCatalog.refreshKey)"
+    }
+
+    static func action(withID actionID: String) -> GuestShortcutCatalog.Action? {
+        apps().lazy.flatMap(\.actions).first { $0.id == actionID }
     }
 
     static var presetStore: GuestShortcutPresetStore? {
@@ -105,10 +102,8 @@ struct ShortcutGuestActionQuery: EntityStringQuery {
     private func actions(in apps: [GuestShortcutCatalog.App]) -> [ShortcutGuestAction] {
         apps.flatMap { app in
             app.actions.map { action in
-                let detail = GuestShortcuts.fields(for: action.id).map { fields in
-                    fields.isEmpty ? "No parameters" : fields.map(\.label).joined(separator: ", ")
-                } ?? "\(action.parameterGuide) · Needs a background adapter"
-                return ShortcutGuestAction(id: action.id, name: action.name, detail: detail)
+                let availability = GuestShortcuts.supportsBackground(action.id) ? "" : " · Needs a background adapter"
+                return ShortcutGuestAction(id: action.id, name: action.name, detail: action.parameterGuide + availability)
             }
         }
     }
@@ -148,7 +143,10 @@ struct RunGuestActionIntent: AppIntent {
     @Parameter(title: "Input Field")
     var field: ShortcutGuestField?
 
-    @Parameter(title: "Input Value")
+    @Parameter(title: "Input Option", description: "Pick a choice declared by the selected field.")
+    var option: ShortcutGuestOption?
+
+    @Parameter(title: "Input Value", description: "Enter text or connect a Shortcuts variable.")
     var input: String?
 
     @Parameter(title: "Advanced Parameters", description: "Optional parameters from Set LC Action Parameter or an existing JSON variable.")
@@ -158,6 +156,7 @@ struct RunGuestActionIntent: AppIntent {
         Summary("In \(\.$app), run \(\.$action)") {
             \.$preset
             \.$field
+            \.$option
             \.$input
             \.$parameters
         }
@@ -168,9 +167,10 @@ struct RunGuestActionIntent: AppIntent {
               let selectedAction = selectedApp.actions.first(where: { $0.id == action.id }) else {
             throw RunError.actionUnavailable
         }
-        guard let fields = GuestShortcuts.fields(for: selectedAction.id) else {
+        guard GuestShortcuts.supportsBackground(selectedAction.id) else {
             throw RunError.adapterRequired
         }
+        let fields = selectedAction.fields
         var presetValues: [String: String] = [:]
         if let preset {
             guard let id = UUID(uuidString: preset.id),
@@ -180,9 +180,16 @@ struct RunGuestActionIntent: AppIntent {
             presetValues = saved.values
         }
         var overrides = try Self.decodeParameters(parameters)
-        if let field, let input, field.actionID == selectedAction.id {
-            overrides[field.key] = input
-        } else if field != nil || input != nil {
+        if input != nil && option != nil { throw RunError.conflictingInput }
+        if let field, field.actionID == selectedAction.id {
+            if let option, option.fieldID == field.id {
+                overrides[field.key] = option.value
+            } else if let input {
+                overrides[field.key] = input
+            } else {
+                throw RunError.incompleteInput
+            }
+        } else if field != nil || input != nil || option != nil {
             throw RunError.incompleteInput
         }
         let values = try GuestShortcutParameters.resolve(fields: fields, preset: presetValues, overrides: overrides)
@@ -228,7 +235,7 @@ struct RunGuestActionIntent: AppIntent {
     private enum RunError: LocalizedError {
         case actionUnavailable
         case adapterRequired
-        case invalidParameters, presetUnavailable, incompleteInput
+        case invalidParameters, presetUnavailable, incompleteInput, conflictingInput
         case sideStoreAppGroupUnavailable
 
         var errorDescription: String? {
@@ -237,7 +244,8 @@ struct RunGuestActionIntent: AppIntent {
             case .adapterRequired: return "This action was discovered in the app and requires an execution adapter."
             case .invalidParameters: return "Enter an object containing text, numbers, or boolean values."
             case .presetUnavailable: return "Choose a saved preset for the selected action."
-            case .incompleteInput: return "Choose an input field for this action and enter its value."
+            case .incompleteInput: return "Choose a field for this action and pick an option or enter a value."
+            case .conflictingInput: return "Use Input Option or Input Value for the selected field."
             case .sideStoreAppGroupUnavailable:
                 return "SideStore could not access its App Group. Install the LC+SideStore IPA with LiveProcess and the same App Group in the main app and extension."
             }
@@ -286,6 +294,12 @@ struct ShortcutGuestField: AppEntity {
     let label: String
 
     var id: String { "\(actionID):\(key)" }
+
+    static func identifiers(from id: String) -> (actionID: String, key: String)? {
+        guard let separator = id.lastIndex(of: ":") else { return nil }
+        return (String(id[..<separator]), String(id[id.index(after: separator)...]))
+    }
+
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(label)") }
 }
 
@@ -296,23 +310,66 @@ struct ShortcutGuestFieldQuery: EntityQuery {
 
     func entities(for identifiers: [String]) async throws -> [ShortcutGuestField] {
         identifiers.compactMap { id in
-            guard let separator = id.lastIndex(of: ":") else { return nil }
-            let actionID = String(id[..<separator])
-            return fields(for: actionID).first { $0.id == id }
+            guard let identifiers = ShortcutGuestField.identifiers(from: id) else { return nil }
+            return fields(for: identifiers.actionID).first { $0.key == identifiers.key }
         }
     }
 
     func suggestedEntities() async throws -> [ShortcutGuestField] {
         if let actionID = intent?.action.id { return fields(for: actionID) }
         return GuestShortcuts.apps().flatMap { app in
-            app.actions.flatMap { fields(for: $0.id) }
+            app.actions.flatMap { fields(in: $0) }
         }
     }
 
     private func fields(for actionID: String) -> [ShortcutGuestField] {
-        (GuestShortcuts.fields(for: actionID) ?? []).map {
-            ShortcutGuestField(actionID: actionID, key: $0.id, label: $0.label)
+        guard let action = GuestShortcuts.action(withID: actionID) else { return [] }
+        return fields(in: action)
+    }
+
+    private func fields(in action: GuestShortcutCatalog.Action) -> [ShortcutGuestField] {
+        action.fields.filter { $0.kind.isEditable }.map {
+            ShortcutGuestField(actionID: action.id, key: $0.id, label: $0.label)
         }
+    }
+}
+
+@available(iOS 17.0, *)
+struct ShortcutGuestOption: AppEntity {
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { "LC Action Input Option" }
+    static var defaultQuery: ShortcutGuestOptionQuery { ShortcutGuestOptionQuery() }
+
+    let fieldID: String
+    let value: String
+    let label: String
+
+    var id: String { "\(fieldID):\(Data(value.utf8).base64EncodedString())" }
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(label)") }
+}
+
+@available(iOS 17.0, *)
+struct ShortcutGuestOptionQuery: EntityQuery {
+    @IntentParameterDependency<RunGuestActionIntent>(\.$field)
+    var intent
+
+    func entities(for identifiers: [String]) async throws -> [ShortcutGuestOption] {
+        identifiers.compactMap { identifier in
+            guard let separator = identifier.lastIndex(of: ":") else { return nil }
+            return options(for: String(identifier[..<separator])).first { $0.id == identifier }
+        }
+    }
+
+    func suggestedEntities() async throws -> [ShortcutGuestOption] {
+        guard let field = intent?.field else { return [] }
+        return options(for: field.id)
+    }
+
+    private func options(for fieldID: String) -> [ShortcutGuestOption] {
+        guard let identifiers = ShortcutGuestField.identifiers(from: fieldID),
+              let field = GuestShortcuts.action(withID: identifiers.actionID)?.fields.first(where: { $0.id == identifiers.key }) else {
+            return []
+        }
+        return field.kind.choices.map { ShortcutGuestOption(fieldID: fieldID, value: $0.id, label: $0.label) }
     }
 }
 
@@ -337,7 +394,7 @@ struct SetGuestActionParameterIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        guard let fields = GuestShortcuts.fields(for: field.actionID) else {
+        guard let fields = GuestShortcuts.action(withID: field.actionID)?.fields else {
             throw GuestShortcutParameters.Failure.unknown(field.label)
         }
         var values = try RunGuestActionIntent.decodeParameters(parameters)

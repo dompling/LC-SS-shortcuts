@@ -1,15 +1,43 @@
 import Foundation
 
 struct GuestShortcutField {
+    struct Choice: Identifiable, Equatable {
+        let id: String
+        let label: String
+
+        init(_ id: String, label: String? = nil) {
+            self.id = id
+            self.label = label ?? id
+        }
+    }
+
     enum Kind {
-        case text, integer, boolean, choice([String])
+        case text, integer, decimal, boolean, url, choice([Choice]), unavailable(String)
+
+        var choices: [Choice] {
+            switch self {
+            case .boolean: return [Choice("true", label: "Yes"), Choice("false", label: "No")]
+            case .choice(let choices): return choices
+            default: return []
+            }
+        }
+
+        var isEditable: Bool {
+            if case .unavailable = self { return false }
+            return true
+        }
 
         func accepts(_ value: String) -> Bool {
             switch self {
             case .text: return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             case .integer: return Int(value) != nil
             case .boolean: return ["true", "false"].contains(value)
-            case .choice(let choices): return choices.contains(value)
+            case .choice(let choices): return choices.contains { $0.id == value }
+            case .decimal: return Double(value)?.isFinite == true
+            case .url:
+                guard let components = URLComponents(string: value) else { return false }
+                return components.scheme?.isEmpty == false
+            case .unavailable: return false
             }
         }
     }
