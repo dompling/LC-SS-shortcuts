@@ -82,10 +82,9 @@ struct ShortcutGuestActionQuery: EntityStringQuery {
     private func actions(in apps: [GuestShortcutCatalog.App]) -> [ShortcutGuestAction] {
         apps.flatMap { app in
             app.actions.map { action in
-                let parameters = action.parameterNames.joined(separator: ", ")
                 let detail = GuestShortcuts.isSupported(action, in: app)
-                    ? app.name
-                    : ([app.name, "Adapter required", parameters].filter { !$0.isEmpty }).joined(separator: " · ")
+                    ? action.parameterGuide
+                    : "\(action.parameterGuide) · Needs an execution adapter"
                 return ShortcutGuestAction(id: action.id, name: action.name, detail: detail)
             }
         }
@@ -120,11 +119,11 @@ struct RunGuestActionIntent: AppIntent {
     @Parameter(title: "Action")
     var action: ShortcutGuestAction
 
-    @Parameter(title: "Parameters (JSON)")
+    @Parameter(title: "Parameters (JSON)", description: "Check the action picker for input names, types, and an example.")
     var parameters: String?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Run \(\.$action) in \(\.$app)") {
+        Summary("In \(\.$app), run \(\.$action)") {
             \.$parameters
         }
     }
@@ -143,11 +142,18 @@ struct RunGuestActionIntent: AppIntent {
                 throw RunError.expectedEmptyParameters
             }
         }
-        try await performIntentRefresh(
-            identifier: GuestShortcutCatalog.refreshKey,
-            mangledTypeName: "9SideStore20RefreshAllAppsIntentV",
-            intentProgress: Progress(totalUnitCount: 100)
-        )
+        guard let appGroupPath = UserDefaults.lcAppGroupPath(), !appGroupPath.isEmpty else {
+            throw RunError.sideStoreAppGroupUnavailable
+        }
+        do {
+            try await performIntentRefresh(
+                identifier: GuestShortcutCatalog.refreshKey,
+                mangledTypeName: "9SideStore20RefreshAllAppsIntentV",
+                intentProgress: Progress(totalUnitCount: 100)
+            )
+        } catch where error.localizedDescription.contains("App Group Container Inaccessible") {
+            throw RunError.sideStoreAppGroupUnavailable
+        }
         return .result(value: "All apps have been refreshed.")
     }
 
@@ -155,12 +161,15 @@ struct RunGuestActionIntent: AppIntent {
         case actionUnavailable
         case adapterRequired
         case expectedEmptyParameters
+        case sideStoreAppGroupUnavailable
 
         var errorDescription: String? {
             switch self {
             case .actionUnavailable: return "The selected LC app or action is no longer available."
             case .adapterRequired: return "This action was discovered in the app and requires an execution adapter."
             case .expectedEmptyParameters: return "Refresh All Apps takes no parameters. Leave the field empty or enter {}."
+            case .sideStoreAppGroupUnavailable:
+                return "SideStore could not access its App Group. Install the LC+SideStore IPA with LiveProcess and the same App Group in the main app and extension."
             }
         }
     }

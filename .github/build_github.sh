@@ -5,6 +5,26 @@ if ! command -v ldid >/dev/null 2>&1; then
     brew install ldid || exit 1
 fi
 
+# Sideloaders read these entitlements from the archived executable signatures.
+python3 - "$archive_path.xcarchive/Products/Applications/LiveContainer.app" <<'PYTHON' || exit 1
+import plistlib
+from pathlib import Path
+import subprocess
+import sys
+
+bundle = Path(sys.argv[1])
+key = "com.apple.security.application-groups"
+
+def groups(executable):
+    entitlements = subprocess.run(["ldid", "-e", str(executable)], check=True, stdout=subprocess.PIPE).stdout
+    return set(plistlib.loads(entitlements).get(key, [])) if entitlements else set()
+
+main_groups = groups(bundle / "LiveContainer")
+worker_groups = groups(bundle / "PlugIns/LiveProcess.appex/LiveProcess")
+if "group.com.SideStore.SideStore" not in main_groups & worker_groups:
+    sys.exit("Missing shared SideStore App Group entitlement. Archive with code signing enabled for the app and LiveProcess.")
+PYTHON
+
 # move lc to working folder
 mv "$archive_path.xcarchive/Products/Applications" Payload
 

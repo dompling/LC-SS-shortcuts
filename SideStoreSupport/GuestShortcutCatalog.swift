@@ -11,7 +11,22 @@ struct GuestShortcutCatalog {
         let id: String
         let key: String
         let name: String
-        let parameterNames: [String]
+        let parameters: [Parameter]
+
+        var parameterGuide: String {
+            guard !parameters.isEmpty else { return "No parameters · leave empty or enter {}" }
+
+            var example: [String: Any] = [:]
+            let fields = parameters.map { parameter in
+                if let value = parameter.example { example[parameter.name] = value }
+                let requirement = parameter.isOptional == true ? "optional" : "required"
+                return "\(parameter.name) (\(parameter.kind), \(requirement))"
+            }.joined(separator: ", ")
+            guard !example.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: example, options: [.sortedKeys, .withoutEscapingSlashes]),
+                  let json = String(data: data, encoding: .utf8) else { return fields }
+            return "\(json) · \(fields)"
+        }
     }
 
     static let sideStoreID = "builtin:SideStore"
@@ -50,7 +65,7 @@ struct GuestShortcutCatalog {
                     id: "\(id)/\(path)/\(key)",
                     key: key,
                     name: definition.title?.key ?? key,
-                    parameterNames: (definition.parameters ?? []).compactMap(\.name)
+                    parameters: definition.parameters ?? []
                 ))
             }
         }
@@ -89,11 +104,47 @@ struct GuestShortcutCatalog {
         let parameters: [Parameter]?
     }
 
-    private struct Title: Decodable {
+    struct Title: Decodable {
         let key: String?
     }
 
-    private struct Parameter: Decodable {
-        let name: String?
+    struct Parameter: Decodable {
+        let name: String
+        let title: Title?
+        let isOptional: Bool?
+        let valueType: ValueType?
+
+        var kind: String {
+            switch valueType?.primitive?.wrapper.typeIdentifier {
+            case 0: return "text"
+            case 11: return "URL"
+            default:
+                if valueType?.intents?.wrapper.typeIdentifier == 12 { return "file input" }
+                if valueType?.entity != nil { return "app item" }
+                return "app-defined input"
+            }
+        }
+
+        var example: Any? {
+            switch valueType?.primitive?.wrapper.typeIdentifier {
+            case 0: return "<\(title?.key ?? name)>"
+            case 11: return "https://example.com"
+            default: return nil
+            }
+        }
+    }
+
+    struct ValueType: Decodable {
+        let primitive: WrappedType?
+        let intents: WrappedType?
+        let entity: WrappedType?
+    }
+
+    struct WrappedType: Decodable {
+        let wrapper: TypeInfo
+    }
+
+    struct TypeInfo: Decodable {
+        let typeIdentifier: Int?
     }
 }
