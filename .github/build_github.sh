@@ -16,8 +16,8 @@ bundle = Path(sys.argv[1])
 key = "com.apple.security.application-groups"
 
 def groups(executable):
-    entitlements = subprocess.run(["ldid", "-e", str(executable)], check=True, stdout=subprocess.PIPE).stdout
-    return set(plistlib.loads(entitlements).get(key, [])) if entitlements else set()
+    result = subprocess.run(["ldid", "-e", str(executable)], capture_output=True)
+    return set(plistlib.loads(result.stdout).get(key, [])) if result.returncode == 0 and result.stdout else set()
 
 main_groups = groups(bundle / "LiveContainer")
 worker_groups = groups(bundle / "PlugIns/LiveProcess.appex/LiveProcess")
