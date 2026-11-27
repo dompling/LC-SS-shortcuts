@@ -26,7 +26,7 @@ enum GuestShortcuts {
             apps.insert(sideStore, at: 0)
         }
         let testFields = [
-            GuestShortcutField(id: "text", label: "Text", kind: .text, required: true),
+            GuestShortcutField(id: "text", label: "Text", kind: .text),
             GuestShortcutField(id: "count", label: "Count", kind: .integer, defaultValue: "5"),
             GuestShortcutField(id: "order", label: "Order", kind: .choice([.init("default"), .init("latest")]), defaultValue: "default"),
             GuestShortcutField(id: "includeDetails", label: "Include Details", kind: .boolean, defaultValue: "false")
@@ -137,28 +137,35 @@ struct RunGuestActionIntent: AppIntent {
     @Parameter(title: "Action")
     var action: ShortcutGuestAction
 
-    @Parameter(title: "Parameter Preset")
+    @Parameter(title: "Saved Preset", description: "Optional preset saved in LiveContainer for this action.")
     var preset: ShortcutGuestPreset?
 
-    @Parameter(title: "Input Field")
+    @Parameter(title: "App Parameter", description: "Choose a parameter declared by the selected App action, or leave it empty.")
     var field: ShortcutGuestField?
 
     @Parameter(title: "Input Option", description: "Pick a choice declared by the selected field.")
     var option: ShortcutGuestOption?
 
-    @Parameter(title: "Input Value", description: "Enter text or connect a Shortcuts variable.")
+    @Parameter(title: "Value", description: "Enter a value, connect a Shortcuts variable, or leave it empty to omit this parameter.")
     var input: String?
 
-    @Parameter(title: "Advanced Parameters", description: "Optional parameters from Set LC Action Parameter or an existing JSON variable.")
+    @Parameter(title: "Parameter Bundle", description: "Optional input from one or more Set LC Action Parameter actions.")
     var parameters: String?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("In \(\.$app), run \(\.$action)") {
-            \.$preset
-            \.$field
-            \.$option
-            \.$input
-            \.$parameters
+        When(\.$field, .hasAnyValue) {
+            Summary("In \(\.$app), run \(\.$action)") {
+                \.$field
+                \.$input
+                \.$preset
+                \.$parameters
+            }
+        } otherwise: {
+            Summary("In \(\.$app), run \(\.$action)") {
+                \.$field
+                \.$preset
+                \.$parameters
+            }
         }
     }
 
@@ -170,7 +177,6 @@ struct RunGuestActionIntent: AppIntent {
         guard GuestShortcuts.supportsBackground(selectedAction.id) else {
             throw RunError.adapterRequired
         }
-        let fields = selectedAction.fields
         var presetValues: [String: String] = [:]
         if let preset {
             guard let id = UUID(uuidString: preset.id),
@@ -179,20 +185,14 @@ struct RunGuestActionIntent: AppIntent {
             }
             presetValues = saved.values
         }
-        var overrides = try Self.decodeParameters(parameters)
-        if input != nil && option != nil { throw RunError.conflictingInput }
+        var values = try presetValues.merging(Self.decodeParameters(parameters)) { _, latest in latest }
         if let field, field.actionID == selectedAction.id {
-            if let option, option.fieldID == field.id {
-                overrides[field.key] = option.value
-            } else if let input {
-                overrides[field.key] = input
-            } else {
-                throw RunError.incompleteInput
+            if let input {
+                if !input.isEmpty { values[field.key] = input }
+            } else if let option, option.fieldID == field.id {
+                values[field.key] = option.value
             }
-        } else if field != nil || input != nil || option != nil {
-            throw RunError.incompleteInput
         }
-        let values = try GuestShortcutParameters.resolve(fields: fields, preset: presetValues, overrides: overrides)
         if selectedAction.id == GuestShortcuts.testActionID {
             return .result(value: try Self.encodeParameters(values))
         }
@@ -235,7 +235,7 @@ struct RunGuestActionIntent: AppIntent {
     private enum RunError: LocalizedError {
         case actionUnavailable
         case adapterRequired
-        case invalidParameters, presetUnavailable, incompleteInput, conflictingInput
+        case invalidParameters, presetUnavailable
         case sideStoreAppGroupUnavailable
 
         var errorDescription: String? {
@@ -244,8 +244,6 @@ struct RunGuestActionIntent: AppIntent {
             case .adapterRequired: return "This action was discovered in the app and requires an execution adapter."
             case .invalidParameters: return "Enter an object containing text, numbers, or boolean values."
             case .presetUnavailable: return "Choose a saved preset for the selected action."
-            case .incompleteInput: return "Choose a field for this action and pick an option or enter a value."
-            case .conflictingInput: return "Use Input Option or Input Value for the selected field."
             case .sideStoreAppGroupUnavailable:
                 return "SideStore could not access its App Group. Install the LC+SideStore IPA with LiveProcess and the same App Group in the main app and extension."
             }
@@ -261,7 +259,7 @@ struct ShortcutGuestPreset: AppEntity {
     let id: String
     let name: String
 
-    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "Preset “\(name)”") }
 }
 
 @available(iOS 17.0, *)
@@ -286,7 +284,7 @@ struct ShortcutGuestPresetQuery: EntityQuery {
 
 @available(iOS 17.0, *)
 struct ShortcutGuestField: AppEntity {
-    static var typeDisplayRepresentation: TypeDisplayRepresentation { "LC Action Input Field" }
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { "LC App Parameter" }
     static var defaultQuery: ShortcutGuestFieldQuery { ShortcutGuestFieldQuery() }
 
     let actionID: String
@@ -328,7 +326,7 @@ struct ShortcutGuestFieldQuery: EntityQuery {
     }
 
     private func fields(in action: GuestShortcutCatalog.Action) -> [ShortcutGuestField] {
-        action.fields.filter { $0.kind.isEditable }.map {
+        action.fields.map {
             ShortcutGuestField(actionID: action.id, key: $0.id, label: $0.label)
         }
     }
@@ -394,12 +392,8 @@ struct SetGuestActionParameterIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        guard let fields = GuestShortcuts.action(withID: field.actionID)?.fields else {
-            throw GuestShortcutParameters.Failure.unknown(field.label)
-        }
         var values = try RunGuestActionIntent.decodeParameters(parameters)
         values[field.key] = value
-        _ = try GuestShortcutParameters.resolve(fields: fields, overrides: values, requireComplete: false)
         return .result(value: try RunGuestActionIntent.encodeParameters(values))
     }
 }

@@ -14,9 +14,7 @@ struct GuestShortcutCatalog {
 
         var parameterGuide: String {
             guard !fields.isEmpty else { return "No parameters" }
-            return fields.map { field in
-                field.required && field.defaultValue == nil ? "\(field.label) (required)" : field.label
-            }.joined(separator: ", ")
+            return fields.map(\.label).joined(separator: ", ")
         }
     }
 
@@ -103,21 +101,19 @@ struct GuestShortcutCatalog {
     private struct Parameter: Decodable {
         let name: String
         let title: Title?
-        let isOptional: Bool?
         let valueType: ValueType?
 
         let dynamicOptionsSupport: Int?
         private var typeSpecificMetadata: ParameterMetadata?
 
         private enum CodingKeys: String, CodingKey {
-            case name, title, isOptional, valueType, dynamicOptionsSupport, typeSpecificMetadata
+            case name, title, valueType, dynamicOptionsSupport, typeSpecificMetadata
         }
 
         init(from decoder: Decoder) throws {
             let keys = try decoder.container(keyedBy: CodingKeys.self)
             name = try keys.decode(String.self, forKey: .name)
             title = try? keys.decode(Title.self, forKey: .title)
-            isOptional = try? keys.decode(Bool.self, forKey: .isOptional)
             valueType = try? keys.decode(ValueType.self, forKey: .valueType)
             dynamicOptionsSupport = try? keys.decode(Int.self, forKey: .dynamicOptionsSupport)
             typeSpecificMetadata = try? keys.decode(ParameterMetadata.self, forKey: .typeSpecificMetadata)
@@ -134,7 +130,7 @@ struct GuestShortcutCatalog {
             }
             return GuestShortcutField(
                 id: name, label: title?.key ?? name, kind: kind,
-                defaultValue: defaultValue, required: isOptional == false
+                defaultValue: defaultValue
             )
         }
 

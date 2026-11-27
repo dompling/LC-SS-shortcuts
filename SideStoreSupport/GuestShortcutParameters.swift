@@ -46,7 +46,6 @@ struct GuestShortcutField {
     let label: String
     let kind: Kind
     var defaultValue: String? = nil
-    var required = false
 }
 
 struct GuestShortcutPreset: Codable, Identifiable {
@@ -87,42 +86,5 @@ struct GuestShortcutPresetStore {
 
     private func file(_ id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
-    }
-}
-
-enum GuestShortcutParameters {
-    static func resolve(
-        fields: [GuestShortcutField],
-        preset: [String: String] = [:],
-        overrides: [String: String] = [:],
-        requireComplete: Bool = true
-    ) throws -> [String: String] {
-        let supplied = preset.merging(overrides) { _, latest in latest }
-        let fieldIDs = Set(fields.map(\.id))
-        if let unknown = supplied.keys.sorted().first(where: { !fieldIDs.contains($0) }) {
-            throw Failure.unknown(unknown)
-        }
-        var resolved: [String: String] = [:]
-        for field in fields {
-            if let value = supplied[field.id] ?? field.defaultValue {
-                guard field.kind.accepts(value) else { throw Failure.invalid(field.label) }
-                resolved[field.id] = value
-            } else if field.required && requireComplete {
-                throw Failure.missing(field.label)
-            }
-        }
-        return resolved
-    }
-
-    enum Failure: LocalizedError {
-        case unknown(String), invalid(String), missing(String)
-
-        var errorDescription: String? {
-            switch self {
-            case .unknown(let field): return "Unknown parameter: \(field)."
-            case .invalid(let field): return "Invalid value for \(field)."
-            case .missing(let field): return "Enter a value for \(field)."
-            }
-        }
     }
 }

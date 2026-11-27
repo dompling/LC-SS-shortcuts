@@ -143,7 +143,6 @@ private struct GuestShortcutPresetView: View {
 
     private func save(to store: GuestShortcutPresetStore) {
         do {
-            _ = try GuestShortcutParameters.resolve(fields: fields, preset: options, requireComplete: false)
             try store.save(GuestShortcutPreset(actionID: actionID, name: name.trimmingCharacters(in: .whitespacesAndNewlines), values: options))
             presets = store.list()
             name = ""
