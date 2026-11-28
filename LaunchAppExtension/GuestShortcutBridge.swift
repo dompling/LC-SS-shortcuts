@@ -56,6 +56,7 @@ enum GuestShortcutBridge {
             "bundlePath": action.bundlePath,
             "intentIdentifier": action.intentIdentifier,
             "mangledTypeName": action.mangledTypeName ?? "",
+            "fullyQualifiedTypeName": action.fullyQualifiedTypeName ?? "",
             "openAppWhenRun": action.openAppWhenRun,
             "parameters": parameters,
             "parameterTypes": parameterTypes,

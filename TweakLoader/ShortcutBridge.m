@@ -278,42 +278,19 @@ static NSArray * _Nullable LCBuildLNParameters(NSDictionary *parameters,
         } else {
             NSInteger typeId = [typeDesc[@"typeIdentifier"] respondsToSelector:@selector(integerValue)] ? [typeDesc[@"typeIdentifier"] integerValue] : 0;
             switch (typeId) {
-                case 0:
-                    valueType = [primTypeClass stringValueType];
-                    nativeVal = [rawVal isKindOfClass:NSString.class] ? rawVal : [rawVal description];
-                    break;
-                case 1:
-                    valueType = [primTypeClass boolValueType];
-                    nativeVal = @([rawVal respondsToSelector:@selector(boolValue)] ? [rawVal boolValue] : NO);
-                    break;
-                case 2: case 3: case 4: case 5: case 6:
-                    valueType = [[primTypeClass alloc] initWithTypeIdentifier:typeId];
-                    nativeVal = @([rawVal respondsToSelector:@selector(longLongValue)] ? [rawVal longLongValue] : 0);
-                    break;
-                case 7:
-                    valueType = [primTypeClass doubleValueType];
-                    nativeVal = @([rawVal respondsToSelector:@selector(doubleValue)] ? [rawVal doubleValue] : 0.0);
-                    break;
+                case 0: valueType = [primTypeClass stringValueType]; nativeVal = [rawVal isKindOfClass:NSString.class] ? rawVal : [rawVal description]; break;
+                case 1: valueType = [primTypeClass boolValueType]; nativeVal = @([rawVal respondsToSelector:@selector(boolValue)] ? [rawVal boolValue] : NO); break;
+                case 2: case 3: case 4: case 5: case 6: valueType = [[primTypeClass alloc] initWithTypeIdentifier:typeId]; nativeVal = @([rawVal respondsToSelector:@selector(longLongValue)] ? [rawVal longLongValue] : 0); break;
+                case 7: valueType = [primTypeClass doubleValueType]; nativeVal = @([rawVal respondsToSelector:@selector(doubleValue)] ? [rawVal doubleValue] : 0.0); break;
                 case 11: {
                     valueType = [primTypeClass URLValueType];
-                    NSString *urlText = [rawVal isKindOfClass:NSString.class] ? rawVal : [rawVal description];
-                    NSURL *parsedURL = [NSURL URLWithString:urlText];
-                    if (!parsedURL) {
-                        if (errorOut) *errorOut = [NSString stringWithFormat:@"参数「%@」不是有效网址。", key];
-                        return nil;
-                    }
+                    NSURL *parsedURL = [NSURL URLWithString:([rawVal isKindOfClass:NSString.class] ? rawVal : [rawVal description])];
+                    if (!parsedURL) { if (errorOut) *errorOut = [NSString stringWithFormat:@"参数「%@」不是有效网址。", key]; return nil; }
                     nativeVal = parsedURL;
                     break;
                 }
-                case 12: {
-                    valueType = [primTypeClass attributedStringValueType];
-                    NSString *strText = [rawVal isKindOfClass:NSString.class] ? rawVal : [rawVal description];
-                    nativeVal = [[NSAttributedString alloc] initWithString:strText];
-                    break;
-                }
-                default:
-                    valueType = [[primTypeClass alloc] initWithTypeIdentifier:typeId];
-                    break;
+                case 12: valueType = [primTypeClass attributedStringValueType]; nativeVal = [[NSAttributedString alloc] initWithString:([rawVal isKindOfClass:NSString.class] ? rawVal : [rawVal description])]; break;
+                default: valueType = [[primTypeClass alloc] initWithTypeIdentifier:typeId]; break;
             }
         }
 
@@ -328,46 +305,14 @@ static NSArray * _Nullable LCBuildLNParameters(NSDictionary *parameters,
     return result;
 }
 
-static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
-    NSString *groupPath = NSUserDefaults.lcAppGroupPath;
-    if (groupPath.length == 0) return;
-
-    NSString *bridgeRoot = [groupPath stringByAppendingPathComponent:@"LiveContainer/ShortcutBridge"];
-    NSString *requestsDir = [bridgeRoot stringByAppendingPathComponent:@"requests"];
-    NSString *responsesDir = [bridgeRoot stringByAppendingPathComponent:@"responses"];
-    NSString *requestPath = [requestsDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.json", requestId]];
-
-    NSData *requestData = [NSData dataWithContentsOfFile:requestPath];
-    if (!requestData) {
-        LCWriteBridgeFailure(responsesDir, requestId, @"找不到对应的动作请求文件。");
-        return;
-    }
-
-    NSDictionary *request = [NSJSONSerialization JSONObjectWithData:requestData options:0 error:nil];
-    if (![request isKindOfClass:NSDictionary.class]) {
-        LCWriteBridgeFailure(responsesDir, requestId, @"动作请求文件格式无效。");
-        return;
-    }
-
+static void LCExecuteViaLNAppContextFallback(NSDictionary *request,
+                                             NSString *responsesDir,
+                                             NSString *requestId) {
     NSString *intentId = [request[@"intentIdentifier"] isKindOfClass:NSString.class] ? request[@"intentIdentifier"] : @"";
     NSString *mangledTypeName = [request[@"mangledTypeName"] isKindOfClass:NSString.class] ? request[@"mangledTypeName"] : @"";
-    NSString *bundlePath = [request[@"bundlePath"] isKindOfClass:NSString.class] ? request[@"bundlePath"] : @"";
     BOOL openAppWhenRun = [request[@"openAppWhenRun"] respondsToSelector:@selector(boolValue)] ? [request[@"openAppWhenRun"] boolValue] : NO;
     NSDictionary *parameters = [request[@"parameters"] isKindOfClass:NSDictionary.class] ? request[@"parameters"] : @{};
     NSDictionary *parameterTypes = [request[@"parameterTypes"] isKindOfClass:NSDictionary.class] ? request[@"parameterTypes"] : @{};
-
-    if (intentId.length == 0) {
-        LCWriteBridgeFailure(responsesDir, requestId, @"动作请求缺少 intentIdentifier。");
-        return;
-    }
-
-    if ([bundlePath hasPrefix:@"Frameworks/"]) {
-        NSString *subBundlePath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:bundlePath];
-        [[NSBundle bundleWithPath:subBundlePath] load];
-    } else if ([bundlePath hasPrefix:@"PlugIns/"]) {
-        LCWriteBridgeFailure(responsesDir, requestId, @"该动作位于独立扩展进程（PlugIns），暂不支持由宿主应用进程代执行。");
-        return;
-    }
 
     dlopen("/System/Library/PrivateFrameworks/LinkMetadata.framework/LinkMetadata", RTLD_LAZY);
     dlopen("/System/Library/PrivateFrameworks/LinkServices.framework/LinkServices", RTLD_LAZY);
@@ -425,6 +370,64 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
         }
         LCWriteBridgeSuccessFromOutput(responsesDir, requestId, result);
     }];
+}
+
+static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
+    NSString *groupPath = NSUserDefaults.lcAppGroupPath;
+    if (groupPath.length == 0) return;
+
+    NSString *bridgeRoot = [groupPath stringByAppendingPathComponent:@"LiveContainer/ShortcutBridge"];
+    NSString *requestsDir = [bridgeRoot stringByAppendingPathComponent:@"requests"];
+    NSString *responsesDir = [bridgeRoot stringByAppendingPathComponent:@"responses"];
+    NSString *requestPath = [requestsDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.json", requestId]];
+
+    NSData *requestData = [NSData dataWithContentsOfFile:requestPath];
+    if (!requestData) {
+        LCWriteBridgeFailure(responsesDir, requestId, @"找不到对应的动作请求文件。");
+        return;
+    }
+
+    NSDictionary *request = [NSJSONSerialization JSONObjectWithData:requestData options:0 error:nil];
+    if (![request isKindOfClass:NSDictionary.class]) {
+        LCWriteBridgeFailure(responsesDir, requestId, @"动作请求文件格式无效。");
+        return;
+    }
+
+    NSString *intentId = [request[@"intentIdentifier"] isKindOfClass:NSString.class] ? request[@"intentIdentifier"] : @"";
+    NSString *bundlePath = [request[@"bundlePath"] isKindOfClass:NSString.class] ? request[@"bundlePath"] : @"";
+
+    if (intentId.length == 0) {
+        LCWriteBridgeFailure(responsesDir, requestId, @"动作请求缺少 intentIdentifier。");
+        return;
+    }
+
+    if ([bundlePath hasPrefix:@"Frameworks/"]) {
+        NSString *subBundlePath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:bundlePath];
+        [[NSBundle bundleWithPath:subBundlePath] load];
+    } else if ([bundlePath hasPrefix:@"PlugIns/"]) {
+        LCWriteBridgeFailure(responsesDir, requestId, @"该动作位于独立扩展进程（PlugIns），暂不支持由宿主应用进程代执行。");
+        return;
+    }
+
+    // Reason: Primary execution resolves the Swift AppIntent type directly in-process without querying linkd
+    // (which only indexes LiveContainer's host bundle and rejects guest app intents with ActionNotFound).
+    if (@available(iOS 16.0, *)) {
+        Class directRunnerClass = NSClassFromString(@"LCShortcutBridgeDirectRunner");
+        if (directRunnerClass &&
+            [directRunnerClass respondsToSelector:@selector(executeRequest:responsesDir:requestId:completion:)]) {
+            [directRunnerClass executeRequest:request
+                                 responsesDir:responsesDir
+                                    requestId:requestId
+                                   completion:^(BOOL handled) {
+                if (!handled) {
+                    LCExecuteViaLNAppContextFallback(request, responsesDir, requestId);
+                }
+            }];
+            return;
+        }
+    }
+
+    LCExecuteViaLNAppContextFallback(request, responsesDir, requestId);
 }
 
 static void LCDispatchBridgeRequestWhenReady(NSString *requestId) {

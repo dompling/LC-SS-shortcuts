@@ -19,6 +19,7 @@ struct GuestShortcutCatalog {
         let bundlePath: String
         let intentIdentifier: String
         let mangledTypeName: String?
+        let fullyQualifiedTypeName: String?
         let openAppWhenRun: Bool
         let fields: [GuestShortcutField]
 
@@ -83,6 +84,7 @@ struct GuestShortcutCatalog {
             bundlePath: "",
             intentIdentifier: "TestActionParameters",
             mangledTypeName: nil,
+            fullyQualifiedTypeName: nil,
             openAppWhenRun: false,
             fields: fields
         )
@@ -163,6 +165,7 @@ struct GuestShortcutCatalog {
                     bundlePath: path,
                     intentIdentifier: key,
                     mangledTypeName: resolvedMangled,
+                    fullyQualifiedTypeName: nonEmpty(definition.fullyQualifiedTypeName),
                     openAppWhenRun: definition.openAppWhenRun ?? false,
                     fields: fields
                 ))
@@ -208,6 +211,7 @@ struct GuestShortcutCatalog {
         let title: Title?
         let isDiscoverable: Bool?
         let openAppWhenRun: Bool?
+        let fullyQualifiedTypeName: String?
         let mangledTypeName: String?
         let mangledTypeNameV2: String?
         let mangledTypeNameByBundleIdentifier: [String: String]?
