@@ -74,6 +74,7 @@ struct SetGuestArgumentIntent: AppIntent {
             throw ArgumentError(message: "请为「\(targetField.label)」选择选项值或填写参数值。")
         }
 
+        GuestShortcutLogger.log("SetArg", "设置参数 app=\(app.name) action=\(action.name) key=\(targetField.id) val=\(values[targetField.id] ?? "nil")")
         return .result(value: try GuestShortcutArguments.file(values))
     }
 }

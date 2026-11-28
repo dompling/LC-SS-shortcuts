@@ -257,6 +257,10 @@ struct LCTabView: View {
     }
     
     func checkPrivateContainerBookmark() {
+        if LCUtils.appGroupUserDefault.object(forKey: "LCShortcutLogDocBookmark") == nil,
+           let logBookmark = LCUtils.bookmark(for: LCPath.docPath) {
+            LCUtils.appGroupUserDefault.set(logBookmark, forKey: "LCShortcutLogDocBookmark")
+        }
         if sharedModel.multiLCStatus == 2 {
             return
         }

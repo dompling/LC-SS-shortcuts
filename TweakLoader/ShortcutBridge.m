@@ -471,6 +471,12 @@ BOOL LCShortcutBridgeHandleURL(NSURL * _Nullable url) {
     NSString *requestId = LCExtractRequestId(url);
     if (!requestId) return NO;
     if (!LCMarkRequestHandledOnce(requestId)) return YES;
+    if (@available(iOS 16.0, *)) {
+        Class loggerCls = NSClassFromString(@"LCShortcutBridgeGuestLogger");
+        if (loggerCls && [loggerCls respondsToSelector:@selector(logStage:message:)]) {
+            [loggerCls logStage:@"URLHook" message:[NSString stringWithFormat:@"拦截到桥接链接 requestId=%@ url=%@", requestId, url.absoluteString]];
+        }
+    }
     LCDispatchBridgeRequestWhenReady(requestId);
     return YES;
 }

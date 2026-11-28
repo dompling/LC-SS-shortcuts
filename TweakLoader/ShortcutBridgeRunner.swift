@@ -32,17 +32,6 @@ private func instantiateAppEnum<E: AppEnum>(_ enumType: E.Type, from rawString: 
     return nil
 }
 
-private func unwrapOptional(_ value: Any) -> Any? {
-    let mirror = Mirror(reflecting: value)
-    guard mirror.displayStyle == .optional else {
-        return value
-    }
-    guard let first = mirror.children.first else {
-        return nil
-    }
-    return unwrapOptional(first.value)
-}
-
 @available(iOS 16.0, *)
 @objc(LCShortcutBridgeDirectRunner)
 public final class ShortcutBridgeDirectRunner: NSObject {
@@ -56,25 +45,79 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         completion: @escaping @Sendable (Bool) -> Void
     ) {
         let intentId = (request["intentIdentifier"] as? String) ?? ""
+        let actionName = (request["actionName"] as? String) ?? intentId
         let mangled = (request["mangledTypeName"] as? String) ?? ""
         let fqName = (request["fullyQualifiedTypeName"] as? String) ?? ""
+        let hasDeclaredOutput = (request["hasDeclaredOutput"] as? Bool) ?? false
         let rawParams = (request["parameters"] as? [String: Any]) ?? [:]
+
+        ShortcutBridgeGuestLogger.log(
+            "DirectRunner",
+            "收到请求 id=\(requestId) action=\(actionName)(\(intentId)) mangled=\(mangled) fqName=\(fqName) hasDeclaredOutput=\(hasDeclaredOutput) params=\(rawParams)"
+        )
 
         guard let intentType = resolveIntentType(
             mangledTypeName: mangled,
             fullyQualifiedTypeName: fqName,
             intentIdentifier: intentId
         ) else {
+            ShortcutBridgeGuestLogger.log("DirectRunner", "未能解析 Swift AppIntent 类型，回退至 LNAppContext")
             completion(false)
             return
         }
 
+        let resolvedTypeName = String(reflecting: intentType)
+        ShortcutBridgeGuestLogger.log("DirectRunner", "成功解析类型: \(resolvedTypeName)")
+
         Task { @MainActor in
+            let startTime = Date()
             do {
-                try await warmAppDependencies()
-                let finalResult = try await instantiateAndPerform(intentType, parameters: rawParams, depth: 0)
-                writeSuccessEnvelope(from: finalResult, responsesDir: responsesDir, requestId: requestId)
+                let warmedCount = try await warmAppDependencies()
+                let (finalResult, injectedSummary) = try await instantiateAndPerform(
+                    intentType,
+                    parameters: rawParams,
+                    depth: 0
+                )
+                let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
+                let resultSummary = writeSuccessEnvelope(
+                    from: finalResult,
+                    responsesDir: responsesDir,
+                    requestId: requestId
+                )
+                ShortcutBridgeGuestLogger.log(
+                    "DirectRunner",
+                    "执行成功 id=\(requestId) 耗时=\(elapsedMs)ms warmedDeps=\(warmedCount) injected=\(injectedSummary) returnContainer=\(type(of: finalResult)) output=\(resultSummary)"
+                )
+                ShortcutBridgeGuestLogger.writeSnapshot([
+                    "requestId": requestId,
+                    "appBundleId": Bundle.main.bundleIdentifier ?? "",
+                    "actionName": actionName,
+                    "intentIdentifier": intentId,
+                    "resolvedSwiftType": resolvedTypeName,
+                    "hasDeclaredOutputInMetadata": hasDeclaredOutput,
+                    "injectedParameters": injectedSummary,
+                    "returnSwiftType": "\(type(of: finalResult))",
+                    "outputSummary": resultSummary,
+                    "elapsedMs": elapsedMs,
+                    "status": "success"
+                ])
             } catch {
+                let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
+                ShortcutBridgeGuestLogger.log(
+                    "DirectRunner",
+                    "执行报错 id=\(requestId) 耗时=\(elapsedMs)ms error=\(error.localizedDescription)"
+                )
+                ShortcutBridgeGuestLogger.writeSnapshot([
+                    "requestId": requestId,
+                    "appBundleId": Bundle.main.bundleIdentifier ?? "",
+                    "actionName": actionName,
+                    "intentIdentifier": intentId,
+                    "resolvedSwiftType": resolvedTypeName,
+                    "hasDeclaredOutputInMetadata": hasDeclaredOutput,
+                    "error": error.localizedDescription,
+                    "elapsedMs": elapsedMs,
+                    "status": "error"
+                ])
                 writeFailureEnvelope(error.localizedDescription, responsesDir: responsesDir, requestId: requestId)
             }
             completion(true)
@@ -95,8 +138,6 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         ) {
             return direct
         }
-
-        // Reason: Modular guest apps (e.g. Bilibili) may place AppIntents in lazy-loaded embedded Frameworks/*.framework.
         loadCandidateFrameworks(fullyQualifiedTypeName: fullyQualifiedTypeName)
         return lookupIntentTypeOnce(
             mangledTypeName: mangledTypeName,
@@ -111,16 +152,12 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         intentIdentifier: String
     ) -> (any AppIntent.Type)? {
         var candidates: [String] = []
-        let trimmed = mangledTypeName
-            .replacingOccurrences(of: "^_?\\$s", with: "", options: .regularExpression)
-        if !trimmed.isEmpty {
-            candidates.append(trimmed)
-        }
+        let trimmed = mangledTypeName.replacingOccurrences(of: "^_?\\$s", with: "", options: .regularExpression)
+        if !trimmed.isEmpty { candidates.append(trimmed) }
 
         let parts = fullyQualifiedTypeName.split(separator: ".").map(String.init)
         if parts.count == 2 {
-            let mod = parts[0]
-            let typ = parts[1]
+            let mod = parts[0], typ = parts[1]
             candidates.append("\(mod.utf8.count)\(mod)\(typ.utf8.count)\(typ)V")
             candidates.append("\(mod.utf8.count)\(mod)\(typ.utf8.count)\(typ)C")
         }
@@ -128,12 +165,7 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         for candidate in candidates {
             let resolved: Any.Type? = Array(candidate.utf8).withUnsafeBufferPointer { buf in
                 guard let base = buf.baseAddress else { return nil }
-                return _getTypeByMangledNameInContext(
-                    base,
-                    UInt(buf.count),
-                    genericContext: nil,
-                    genericArguments: nil
-                )
+                return _getTypeByMangledNameInContext(base, UInt(buf.count), genericContext: nil, genericArguments: nil)
             }
             if let intentType = resolved as? any AppIntent.Type {
                 return intentType
@@ -157,12 +189,9 @@ public final class ShortcutBridgeDirectRunner: NSObject {
                 Bundle(url: exactFW)?.load()
             }
         }
-        guard let children = try? fm.contentsOfDirectory(at: frameworksURL, includingPropertiesForKeys: nil) else {
-            return
-        }
+        guard let children = try? fm.contentsOfDirectory(at: frameworksURL, includingPropertiesForKeys: nil) else { return }
         for url in children where url.pathExtension == "framework" {
-            let metaPath = url.appendingPathComponent("Metadata.appintents").path
-            if fm.fileExists(atPath: metaPath) {
+            if fm.fileExists(atPath: url.appendingPathComponent("Metadata.appintents").path) {
                 Bundle(url: url)?.load()
             }
         }
@@ -170,12 +199,8 @@ public final class ShortcutBridgeDirectRunner: NSObject {
 
     // MARK: - @Dependency Initialization
 
-    private static func warmAppDependencies() async throws {
-        if let delegate = (AppDependencyManager.self as AnyObject)
-            .value(forKey: "delegate") as AnyObject?,
-           delegate.responds(to: NSSelectorFromString("prepareDependencies")) {
-            _ = delegate
-        }
+    private static func warmAppDependencies() async throws -> Int {
+        var warmed = 0
         for c1 in Mirror(reflecting: AppDependencyManager.shared).children {
             for c2 in Mirror(reflecting: c1.value).children {
                 for c3 in Mirror(reflecting: c2.value).children {
@@ -183,7 +208,7 @@ public final class ShortcutBridgeDirectRunner: NSObject {
                     for (_, dpVal) in dict {
                         let dpMirror = Mirror(reflecting: dpVal)
                         let rawProv = dpMirror.children.first { $0.label == "provider" }
-                            .flatMap { unwrapOptional($0.value) }
+                            .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) }
                         guard let prov = rawProv as? (@Sendable () async throws -> Any),
                               let lockVal = dpMirror.children.first(where: { $0.label == "cachedValue" })?.value,
                               let buf = Mirror(reflecting: lockVal).children.first?.value as? ManagedBuffer<Any?, os_unfair_lock_s> else {
@@ -198,16 +223,16 @@ public final class ShortcutBridgeDirectRunner: NSObject {
                             let resolved = try await prov()
                             buf.withUnsafeMutablePointers { headerPtr, lockPtr in
                                 os_unfair_lock_lock(lockPtr)
-                                if headerPtr.pointee == nil {
-                                    headerPtr.pointee = resolved
-                                }
+                                if headerPtr.pointee == nil { headerPtr.pointee = resolved }
                                 os_unfair_lock_unlock(lockPtr)
                             }
+                            warmed += 1
                         }
                     }
                 }
             }
         }
+        return warmed
     }
 
     // MARK: - Parameter Injection & Execution
@@ -217,37 +242,41 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         _ intentType: any AppIntent.Type,
         parameters: [String: Any],
         depth: Int
-    ) async throws -> Any {
+    ) async throws -> (Any, [String: String]) {
         let intent = intentType.init()
+        var injectedSummary: [String: String] = [:]
         for child in Mirror(reflecting: intent).children {
             guard let rawLabel = child.label,
                   let paramBox = child.value as? any AnyIntentValue else {
                 continue
             }
             let key = rawLabel.hasPrefix("_") ? String(rawLabel.dropFirst()) : rawLabel
-            try populateParameter(paramBox, key: key, rawValue: parameters[key])
+            let status = try populateParameter(paramBox, key: key, rawValue: parameters[key])
+            injectedSummary[key] = status
         }
         let result = try await intent.perform()
 
         if depth < 3 {
             let resMirror = Mirror(reflecting: result)
             let hasValue = resMirror.children.first { $0.label == "value" }
-                .flatMap { unwrapOptional($0.value) } != nil
+                .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) } != nil
             if !hasValue {
                 for label in ["opensIntent", "anyOpensIntent"] {
                     if let nextRaw = resMirror.children.first(where: { $0.label == label })
-                        .flatMap({ unwrapOptional($0.value) }),
+                        .flatMap({ ShortcutBridgeValueSerializer.unwrapOptional($0.value) }),
                        let nextIntent = nextRaw as? any AppIntent {
-                        return try await performChainedIntent(nextIntent, depth: depth + 1)
+                        ShortcutBridgeGuestLogger.log("DirectRunner", "触发链式 opensIntent: \(type(of: nextIntent))")
+                        let chainedRes = try await performChainedIntent(nextIntent)
+                        return (chainedRes, injectedSummary)
                     }
                 }
             }
         }
-        return result
+        return (result, injectedSummary)
     }
 
     @MainActor
-    private static func performChainedIntent(_ intent: any AppIntent, depth: Int) async throws -> Any {
+    private static func performChainedIntent(_ intent: any AppIntent) async throws -> Any {
         try await intent.perform()
     }
 
@@ -255,8 +284,8 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         _ box: P,
         key: String,
         rawValue: Any?
-    ) throws {
-        guard let param = box as? IntentParameter<P.Value> else { return }
+    ) throws -> String {
+        guard let param = box as? IntentParameter<P.Value> else { return "skipped" }
         if let rawValue, !(rawValue is NSNull) {
             guard let converted = convertValue(rawValue, to: P.Value.self) as? P.Value else {
                 throw NSError(
@@ -266,25 +295,27 @@ public final class ShortcutBridgeDirectRunner: NSObject {
                 )
             }
             param.wrappedValue = converted
-            return
+            return "set(\(converted))"
         }
 
         if let defaultVal = param.defaultValue {
             if let direct = defaultVal as? P.Value {
                 param.wrappedValue = direct
-                return
+                return "default(\(direct))"
             }
             if let optType = P.Value.self as? any BridgeOptionalType.Type,
                let wrapped = optType.wrapValue(defaultVal) as? P.Value {
                 param.wrappedValue = wrapped
-                return
+                return "defaultOptional(\(defaultVal))"
             }
         }
 
         if let optType = P.Value.self as? any BridgeOptionalType.Type,
            let nilVal = optType.nilValue as? P.Value {
             param.wrappedValue = nilVal
+            return "nil"
         }
+        return "untouched"
     }
 
     private static func convertValue(_ raw: Any, to targetType: Any.Type) -> Any? {
@@ -292,15 +323,11 @@ public final class ShortcutBridgeDirectRunner: NSObject {
             guard let inner = convertValue(raw, to: optType.wrappedType) else { return nil }
             return optType.wrapValue(inner)
         }
-        if targetType == String.self {
-            return (raw as? String) ?? "\(raw)"
-        }
+        if targetType == String.self { return (raw as? String) ?? "\(raw)" }
         if targetType == Bool.self {
             if let b = raw as? Bool { return b }
             if let n = raw as? NSNumber { return n.boolValue }
-            if let s = raw as? String {
-                return ["true", "1", "yes", "是", "开"].contains(s.lowercased())
-            }
+            if let s = raw as? String { return ["true", "1", "yes", "是", "开"].contains(s.lowercased()) }
             return nil
         }
         if targetType == Int.self { return (raw as? NSNumber)?.intValue ?? (raw as? String).flatMap(Int.init) }
@@ -323,35 +350,28 @@ public final class ShortcutBridgeDirectRunner: NSObject {
 
     // MARK: - Verbatim Output Serialization
 
-    private static func writeSuccessEnvelope(from result: Any, responsesDir: String, requestId: String) {
+    private static func writeSuccessEnvelope(from result: Any, responsesDir: String, requestId: String) -> String {
         let resMirror = Mirror(reflecting: result)
-        let rawValue = resMirror.children.first { $0.label == "value" }.flatMap { unwrapOptional($0.value) }
-        let rawDialog = resMirror.children.first { $0.label == "dialog" }.flatMap { unwrapOptional($0.value) }
+        let rawValue = resMirror.children.first { $0.label == "value" }
+            .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) }
+        let rawDialog = resMirror.children.first { $0.label == "dialog" }
+            .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) }
 
         if let file = rawValue as? IntentFile {
             let binURL = URL(fileURLWithPath: responsesDir).appendingPathComponent("\(requestId).bin")
             try? FileManager.default.createDirectory(atPath: responsesDir, withIntermediateDirectories: true)
             try? file.data.write(to: binURL, options: [.atomic])
-            writeEnvelope([
-                "success": true,
-                "kind": "file",
-                "filename": file.filename,
-                "typeIdentifier": file.type?.identifier ?? "public.data"
-            ], responsesDir: responsesDir, requestId: requestId)
-            return
+            let uti = file.type?.identifier ?? "public.data"
+            writeEnvelope(["success": true, "kind": "file", "filename": file.filename, "typeIdentifier": uti], responsesDir: responsesDir, requestId: requestId)
+            return "file(\(file.filename), \(uti), \(file.data.count) bytes)"
         }
 
         if let bytes = rawValue as? Data {
             let binURL = URL(fileURLWithPath: responsesDir).appendingPathComponent("\(requestId).bin")
             try? FileManager.default.createDirectory(atPath: responsesDir, withIntermediateDirectories: true)
             try? bytes.write(to: binURL, options: [.atomic])
-            writeEnvelope([
-                "success": true,
-                "kind": "file",
-                "filename": "output.bin",
-                "typeIdentifier": "public.data"
-            ], responsesDir: responsesDir, requestId: requestId)
-            return
+            writeEnvelope(["success": true, "kind": "file", "filename": "output.bin", "typeIdentifier": "public.data"], responsesDir: responsesDir, requestId: requestId)
+            return "data(\(bytes.count) bytes)"
         }
 
         if let url = rawValue as? URL {
@@ -360,103 +380,45 @@ public final class ShortcutBridgeDirectRunner: NSObject {
                 try? FileManager.default.createDirectory(atPath: responsesDir, withIntermediateDirectories: true)
                 try? bytes.write(to: binURL, options: [.atomic])
                 let uti = UTType(filenameExtension: url.pathExtension)?.identifier ?? "public.data"
-                writeEnvelope([
-                    "success": true,
-                    "kind": "file",
-                    "filename": url.lastPathComponent,
-                    "typeIdentifier": uti
-                ], responsesDir: responsesDir, requestId: requestId)
-                return
+                writeEnvelope(["success": true, "kind": "file", "filename": url.lastPathComponent, "typeIdentifier": uti], responsesDir: responsesDir, requestId: requestId)
+                return "fileURL(\(url.lastPathComponent), \(bytes.count) bytes)"
             }
             writeEnvelope(["success": true, "kind": "text", "value": url.absoluteString], responsesDir: responsesDir, requestId: requestId)
-            return
+            return "url(\(url.absoluteString))"
         }
 
         if let rawValue {
-            let jsonCandidate = serializeToJSONObject(rawValue, depth: 0)
+            let jsonCandidate = ShortcutBridgeValueSerializer.serializeToJSONObject(rawValue, depth: 0)
             if let str = jsonCandidate as? String {
                 writeEnvelope(["success": true, "kind": "text", "value": str], responsesDir: responsesDir, requestId: requestId)
-                return
+                return "text(\(str.prefix(120)))"
             }
             if let num = jsonCandidate as? NSNumber {
                 let isBool = CFGetTypeID(num) == CFBooleanGetTypeID()
                 let text = isBool ? (num.boolValue ? "true" : "false") : num.stringValue
                 writeEnvelope(["success": true, "kind": "text", "value": text], responsesDir: responsesDir, requestId: requestId)
-                return
+                return "scalar(\(text))"
             }
             if JSONSerialization.isValidJSONObject(jsonCandidate) {
                 writeEnvelope(["success": true, "kind": "json", "value": jsonCandidate], responsesDir: responsesDir, requestId: requestId)
-                return
+                return "json(\(type(of: rawValue)))"
             }
-            writeEnvelope(["success": true, "kind": "text", "value": "\(rawValue)"], responsesDir: responsesDir, requestId: requestId)
-            return
+            let fallbackText = "\(rawValue)"
+            writeEnvelope(["success": true, "kind": "text", "value": fallbackText], responsesDir: responsesDir, requestId: requestId)
+            return "textFallback(\(fallbackText.prefix(120)))"
         }
 
-        if let rawDialog, let dialogText = extractDialogString(rawDialog), !dialogText.isEmpty {
+        if let rawDialog, let dialogText = ShortcutBridgeValueSerializer.extractDialogString(rawDialog), !dialogText.isEmpty {
             writeEnvelope(["success": true, "kind": "text", "value": dialogText], responsesDir: responsesDir, requestId: requestId)
-            return
+            return "dialog(\(dialogText.prefix(120)))"
         }
 
         writeEnvelope(["success": true, "kind": "empty"], responsesDir: responsesDir, requestId: requestId)
-    }
-
-    private static func serializeToJSONObject(_ value: Any, depth: Int) -> Any {
-        if depth > 6 { return NSNull() }
-        guard let unwrapped = unwrapOptional(value) else { return NSNull() }
-
-        if let str = unwrapped as? String { return str }
-        if let attr = unwrapped as? AttributedString { return String(attr.characters) }
-        if let nsAttr = unwrapped as? NSAttributedString { return nsAttr.string }
-        if let num = unwrapped as? NSNumber { return num }
-        if let url = unwrapped as? URL { return url.absoluteString }
-        if let date = unwrapped as? Date { return ISO8601DateFormatter().string(from: date) }
-        if let list = unwrapped as? [Any] {
-            return list.map { serializeToJSONObject($0, depth: depth + 1) }
-        }
-        if let dict = unwrapped as? [String: Any] {
-            return dict.mapValues { serializeToJSONObject($0, depth: depth + 1) }
-        }
-        if unwrapped is any AppEntity {
-            var entityDict: [String: Any] = [:]
-            for child in Mirror(reflecting: unwrapped).children {
-                guard let label = child.label else { continue }
-                if label.hasPrefix("_"),
-                   let container = Mirror(reflecting: child.value).children.first(where: { $0.label == "container" })?.value,
-                   let inner = Mirror(reflecting: container).children.first?.value {
-                    entityDict[String(label.dropFirst())] = serializeToJSONObject(inner, depth: depth + 1)
-                } else if !label.hasPrefix("_") {
-                    entityDict[label] = serializeToJSONObject(child.value, depth: depth + 1)
-                }
-            }
-            return entityDict
-        }
-        return "\(unwrapped)"
-    }
-
-    private static func extractDialogString(_ dialog: Any) -> String? {
-        for c1 in Mirror(reflecting: dialog).children where c1.label == "storage" {
-            for c2 in Mirror(reflecting: c1.value).children {
-                for c3 in Mirror(reflecting: c2.value).children {
-                    if let nsStr = c3.value as? NSString {
-                        return nsStr as String
-                    }
-                    if let str = c3.value as? String {
-                        return str
-                    }
-                }
-                if let nsStr = c2.value as? NSString {
-                    return nsStr as String
-                }
-            }
-        }
-        return nil
+        return "void(动作本身未返回任何值或对话)"
     }
 
     private static func writeFailureEnvelope(_ message: String, responsesDir: String, requestId: String) {
-        writeEnvelope([
-            "success": false,
-            "error": message.isEmpty ? "执行失败" : message
-        ], responsesDir: responsesDir, requestId: requestId)
+        writeEnvelope(["success": false, "error": message.isEmpty ? "执行失败" : message], responsesDir: responsesDir, requestId: requestId)
     }
 
     private static func writeEnvelope(_ dict: [String: Any], responsesDir: String, requestId: String) {

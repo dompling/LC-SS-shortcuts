@@ -60,6 +60,7 @@ struct PrepareGuestArgumentsIntent: AppIntent {
             )
         }
 
+        GuestShortcutLogger.log("PrepareArgs", "交互准备参数 app=\(app.name) action=\(action.name) values=\(values)")
         let file = try GuestShortcutArguments.file(values)
         return .result(value: file)
     }

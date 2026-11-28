@@ -84,6 +84,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef void (^LCBridgePerformCompletion)(LCBridgeLNSuccessResult * _Nullable result, NSError * _Nullable error);
 
+@interface LCShortcutBridgeGuestLogger : NSObject
++ (void)logStage:(NSString *)stage message:(NSString *)message;
+@end
+
 @interface LCShortcutBridgeDirectRunner : NSObject
 + (void)executeRequest:(NSDictionary *)request
           responsesDir:(NSString *)responsesDir

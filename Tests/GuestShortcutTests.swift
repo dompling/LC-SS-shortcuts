@@ -37,6 +37,7 @@ struct GuestShortcutTests {
         try testCoercionExpectedAndEdgeCases()
         try testCoercionAndRequiredFailureCases()
         try testRawResponsePassThrough()
+        try testValueSerializerDialogAndCollections()
 
         print("GuestShortcutTests summary: \(passed) passed, \(failed) failed.")
         if failed > 0 {
@@ -130,6 +131,15 @@ struct GuestShortcutTests {
                   "valueType": { "searchCriteria": { "wrapper": { "typeIdentifier": 0 } } }
                 }
               ]
+            },
+            "FetchProfileIntent": {
+              "title": { "key": "获取资料" },
+              "isDiscoverable": true,
+              "openAppWhenRun": false,
+              "outputFlags": 1,
+              "outputType": { "primitive": { "wrapper": { "typeIdentifier": 0 } } },
+              "mangledTypeNameV2": "4Demo18FetchProfileIntentV",
+              "parameters": []
             }
           },
           "enums": [
@@ -151,10 +161,16 @@ struct GuestShortcutTests {
         expect(parsedApp?.bundleIdentifier == "com.example.demo", "bundleIdentifier")
         expect(parsedApp?.bundleFolderName == "Demo.app", "bundleFolderName")
 
-        let parsedAction = parsedApp!.actions[0]
+        let parsedAction = parsedApp!.actions.first { $0.intentIdentifier == "SendNoteIntent" }!
         expect(parsedAction.intentIdentifier == "SendNoteIntent", "intentIdentifier")
         expect(parsedAction.mangledTypeName == "4Demo14SendNoteIntentV", "resolved mangledTypeName")
         expect(parsedAction.openAppWhenRun == true, "openAppWhenRun parsed")
+        expect(parsedAction.hasDeclaredOutput == false, "SendNoteIntent has no declared output")
+        expect(parsedAction.parameterGuide.contains("无返回值"), "void action subtitle indicates no output")
+
+        let fetchAction = parsedApp!.actions.first { $0.intentIdentifier == "FetchProfileIntent" }!
+        expect(fetchAction.hasDeclaredOutput == true, "FetchProfileIntent has declared output")
+        expect(fetchAction.parameterGuide == "无参数 · 有返回值", "output action subtitle indicates return value")
 
         let retriesField = parsedAction.fields.first { $0.id == "retries" }!
         expect(retriesField.defaultValue == "3", "default int parsed from typeSpecificMetadata")
@@ -279,5 +295,28 @@ struct GuestShortcutTests {
             containing: "Invalid token from app",
             "Guest error rethrown verbatim"
         )
+    }
+
+    // MARK: - 6. Guest Value Serializer (Dialog + Collections + Encodable)
+
+    private struct SampleItem: Codable {
+        let title: String
+        let views: Int
+    }
+
+    static func testValueSerializerDialogAndCollections() throws {
+        guard #available(macOS 14.0, *) else { return }
+        let dialog = IntentDialog("已刷新 3 个应用")
+        let extracted = ShortcutBridgeValueSerializer.extractDialogString(dialog)
+        expect(extracted == "已刷新 3 个应用", "IntentDialog LNStaticDeferredLocalizedString extracted")
+
+        let items = [SampleItem(title: "视频A", views: 1024), SampleItem(title: "视频B", views: 2048)]
+        let serialized = ShortcutBridgeValueSerializer.serializeToJSONObject(items, depth: 0)
+        expect(JSONSerialization.isValidJSONObject(serialized), "Swift Array<Codable> serialized to valid JSON")
+        let arr = serialized as? [[String: Any]]
+        expect(arr?.count == 2 && arr?[0]["title"] as? String == "视频A", "Serialized elements preserved")
+
+        let emptyDialog = IntentDialog("")
+        expect(ShortcutBridgeValueSerializer.extractDialogString(emptyDialog) == nil, "Empty dialog returns nil")
     }
 }

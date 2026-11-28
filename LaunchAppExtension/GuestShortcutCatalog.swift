@@ -21,13 +21,15 @@ struct GuestShortcutCatalog {
         let mangledTypeName: String?
         let fullyQualifiedTypeName: String?
         let openAppWhenRun: Bool
+        let hasDeclaredOutput: Bool
         let fields: [GuestShortcutField]
 
         var parameterGuide: String {
-            guard !fields.isEmpty else { return "无参数" }
-            return fields.map { field in
-                field.isRequired ? "\(field.label)*" : field.label
-            }.joined(separator: "、")
+            let paramsPart = fields.isEmpty
+                ? "无参数"
+                : fields.map { $0.isRequired ? "\($0.label)*" : $0.label }.joined(separator: "、")
+            let outputPart = hasDeclaredOutput ? "有返回值" : "无返回值"
+            return "\(paramsPart) · \(outputPart)"
         }
     }
 
@@ -86,6 +88,7 @@ struct GuestShortcutCatalog {
             mangledTypeName: nil,
             fullyQualifiedTypeName: nil,
             openAppWhenRun: false,
+            hasDeclaredOutput: true,
             fields: fields
         )
         return App(
@@ -159,6 +162,7 @@ struct GuestShortcutCatalog {
                         nonEmpty(definition.mangledTypeNameByBundleIdentifier?[$0])
                     }.first
 
+                let hasOutput = definition.outputType != nil || ((definition.outputFlags ?? 0) != 0)
                 actions.append(Action(
                     id: "\(id)/\(path)/\(key)",
                     name: localize(definition.title, fallback: key),
@@ -167,6 +171,7 @@ struct GuestShortcutCatalog {
                     mangledTypeName: resolvedMangled,
                     fullyQualifiedTypeName: nonEmpty(definition.fullyQualifiedTypeName),
                     openAppWhenRun: definition.openAppWhenRun ?? false,
+                    hasDeclaredOutput: hasOutput,
                     fields: fields
                 ))
             }
@@ -207,10 +212,27 @@ struct GuestShortcutCatalog {
         let enums: [Enumeration]?
     }
 
+    private struct AnyJSONObject: Decodable {
+        private struct DynamicKey: CodingKey {
+            var stringValue: String
+            var intValue: Int? { nil }
+            init?(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+
+        init(from decoder: Decoder) throws {
+            if (try? decoder.container(keyedBy: DynamicKey.self)) != nil { return }
+            if (try? decoder.unkeyedContainer()) != nil { return }
+            _ = try decoder.singleValueContainer()
+        }
+    }
+
     private struct Definition: Decodable {
         let title: Title?
         let isDiscoverable: Bool?
         let openAppWhenRun: Bool?
+        let outputFlags: Int?
+        let outputType: AnyJSONObject?
         let fullyQualifiedTypeName: String?
         let mangledTypeName: String?
         let mangledTypeNameV2: String?

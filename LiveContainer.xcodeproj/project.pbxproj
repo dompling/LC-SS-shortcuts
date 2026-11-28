@@ -218,6 +218,7 @@
 				DocumentPicker.m,
 				Notification.m,
 				ShortcutBridge.m,
+				ShortcutBridgeLogger.swift,
 				ShortcutBridgeRunner.swift,
 				TweakLoader.m,
 				"UIKit+GuestHooks.m",

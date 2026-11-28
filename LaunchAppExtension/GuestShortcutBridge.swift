@@ -16,15 +16,29 @@ enum GuestShortcutBridge {
         launchAppIfNeeded: Bool
     ) async throws -> IntentFile? {
         if app.id == GuestShortcutCatalog.builtinTestAppID || action.id == GuestShortcutCatalog.builtinTestActionID {
+            GuestShortcutLogger.log("RunAction", "执行内置测试动作: \(action.name) params=\(parameters)")
+            GuestShortcutLogger.writeSnapshot([
+                "app": app.name,
+                "action": action.name,
+                "parameters": parameters,
+                "outputKind": "json",
+                "status": "builtin_success"
+            ])
             return try GuestShortcutArguments.file(parameters, filename: "result.json")
         }
 
         guard let appGroupID = LCSharedUtils.appGroupID(),
               let groupContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) else {
+            GuestShortcutLogger.log("RunAction", "错误: 无法访问共享应用组容器")
             throw ArgumentError(message: "无法访问共享应用组容器，请确认 LiveContainer 与扩展已使用相同应用组正确签名。")
         }
 
         let requestID = UUID().uuidString
+        let startTime = Date()
+        GuestShortcutLogger.log(
+            "RunAction",
+            "开始请求 id=\(requestID) app=\(app.name)(\(app.id)) action=\(action.name)(\(action.intentIdentifier)) hasDeclaredOutput=\(action.hasDeclaredOutput) launchAppIfNeeded=\(launchAppIfNeeded) params=\(parameters)"
+        )
         let bridgeRoot = groupContainer.appendingPathComponent("LiveContainer/ShortcutBridge", isDirectory: true)
         let requestsDir = bridgeRoot.appendingPathComponent("requests", isDirectory: true)
         let responsesDir = bridgeRoot.appendingPathComponent("responses", isDirectory: true)
@@ -58,6 +72,7 @@ enum GuestShortcutBridge {
             "mangledTypeName": action.mangledTypeName ?? "",
             "fullyQualifiedTypeName": action.fullyQualifiedTypeName ?? "",
             "openAppWhenRun": action.openAppWhenRun,
+            "hasDeclaredOutput": action.hasDeclaredOutput,
             "parameters": parameters,
             "parameterTypes": parameterTypes,
             "createdAt": formatter.string(from: Date())
@@ -67,31 +82,47 @@ enum GuestShortcutBridge {
         try requestData.write(to: requestURL, options: [.atomic])
 
         if !launchAppIfNeeded {
+            GuestShortcutLogger.log("RunAction", "launchAppIfNeeded=false，仅检查已有响应 id=\(requestID)")
             if let outcome = try GuestShortcutResponseDecoder.decode(responseURL: responseURL, binaryURL: binaryURL) {
                 cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
                 return try outcome.get()
             }
+            GuestShortcutLogger.log("RunAction", "未启动应用且暂无响应，返回 nil id=\(requestID)")
             return nil
         }
 
         let launchURL = try makeLaunchURL(for: app, requestID: requestID)
+        GuestShortcutLogger.log("RunAction", "唤起目标应用 id=\(requestID) url=\(launchURL.absoluteString)")
         try await GuestAppLauncher.launch(url: launchURL)
 
         let deadline = Date().addingTimeInterval(maxResponseWaitSeconds)
         while Date() < deadline {
             if let outcome = try GuestShortcutResponseDecoder.decode(responseURL: responseURL, binaryURL: binaryURL) {
+                let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
                 cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
-                return try outcome.get()
+                let output = try outcome.get()
+                GuestShortcutLogger.log(
+                    "RunAction",
+                    "收到响应 id=\(requestID) 耗时=\(elapsedMs)ms outputBytes=\(output?.data.count ?? 0) filename=\(output?.filename ?? "nil(Void无返回值)")"
+                )
+                return output
             }
             try await Task.sleep(nanoseconds: pollIntervalNanoseconds)
         }
 
         if let finalOutcome = try GuestShortcutResponseDecoder.decode(responseURL: responseURL, binaryURL: binaryURL) {
+            let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
             cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
-            return try finalOutcome.get()
+            let output = try finalOutcome.get()
+            GuestShortcutLogger.log(
+                "RunAction",
+                "收到最终响应 id=\(requestID) 耗时=\(elapsedMs)ms outputBytes=\(output?.data.count ?? 0) filename=\(output?.filename ?? "nil(Void无返回值)")"
+            )
+            return output
         }
 
         cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
+        GuestShortcutLogger.log("RunAction", "等待响应超时 id=\(requestID) app=\(app.name) action=\(action.name)")
         throw ArgumentError(message: "等待「\(app.name)」返回「\(action.name)」结果超时（\(Int(maxResponseWaitSeconds)) 秒）。请检查应用是否禁用了 TweakLoader。")
     }
 
