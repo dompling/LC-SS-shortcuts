@@ -36,6 +36,7 @@ struct GuestShortcutTests {
         try testMetadataExtractionFromTempAppBundle()
         try testCoercionExpectedAndEdgeCases()
         try testCoercionAndRequiredFailureCases()
+        try testRawResponsePassThrough()
 
         print("GuestShortcutTests summary: \(passed) passed, \(failed) failed.")
         if failed > 0 {
@@ -233,6 +234,50 @@ struct GuestShortcutTests {
             try GuestShortcutArguments.finalize([:], fields: fields, checkRequired: true),
             containing: "缺少必填参数",
             "reject missing required parameter"
+        )
+    }
+
+    // MARK: - 5. Raw Guest Output Pass-Through
+
+    static func testRawResponsePassThrough() throws {
+        guard #available(macOS 14.0, *) else { return }
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("LCRespTest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let respURL = dir.appendingPathComponent("r.json")
+        let binURL = dir.appendingPathComponent("r.bin")
+
+        // 1. Void -> nil
+        try Data("{\"success\":true,\"kind\":\"empty\"}".utf8).write(to: respURL)
+        let voidOut = try GuestShortcutResponseDecoder.decode(responseURL: respURL, binaryURL: binURL)!.get()
+        expect(voidOut == nil, "Void guest action returns nil")
+
+        // 2. Raw text -> exact plainText bytes without wrapper text
+        try Data("{\"success\":true,\"kind\":\"text\",\"value\":\"Hello Bilibili\"}".utf8).write(to: respURL)
+        let textOut = try GuestShortcutResponseDecoder.decode(responseURL: respURL, binaryURL: binURL)!.get()
+        expect(String(data: textOut!.data, encoding: .utf8) == "Hello Bilibili", "Text returned verbatim")
+
+        // 3. Raw JSON -> exact JSON bytes
+        try Data("{\"success\":true,\"kind\":\"json\",\"value\":{\"code\":200,\"items\":[1,2]}}".utf8).write(to: respURL)
+        let jsonOut = try GuestShortcutResponseDecoder.decode(responseURL: respURL, binaryURL: binURL)!.get()
+        let parsedJSON = try JSONSerialization.jsonObject(with: jsonOut!.data) as? [String: Any]
+        expect(parsedJSON?["code"] as? Int == 200, "JSON object returned verbatim")
+
+        // 4. Raw binary file -> exact bytes & filename
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47])
+        try pngBytes.write(to: binURL)
+        try Data("{\"success\":true,\"kind\":\"file\",\"filename\":\"shot.png\",\"typeIdentifier\":\"public.png\"}".utf8).write(to: respURL)
+        let fileOut = try GuestShortcutResponseDecoder.decode(responseURL: respURL, binaryURL: binURL)!.get()
+        expect(fileOut?.data == pngBytes && fileOut?.filename == "shot.png", "Binary file returned verbatim")
+
+        // 5. Guest error -> throws exact app error message
+        try Data("{\"success\":false,\"error\":\"Invalid token from app\"}".utf8).write(to: respURL)
+        expectThrows(
+            try GuestShortcutResponseDecoder.decode(responseURL: respURL, binaryURL: binURL)!.get() as Any,
+            containing: "Invalid token from app",
+            "Guest error rethrown verbatim"
         )
     }
 }

@@ -181,3 +181,63 @@ enum GuestShortcutArguments {
         return IntentFile(data: data, filename: filename, type: .json)
     }
 }
+
+@available(iOS 17.0, macOS 14.0, *)
+enum GuestShortcutResponseDecoder {
+    /// Decode the guest app's bridge response into its exact native output:
+    /// - nil when the guest action returned Void
+    /// - IntentFile with original UTType/bytes for file/text/JSON outputs
+    /// - failure(ArgumentError) when the guest action threw an error
+    static func decode(responseURL: URL, binaryURL: URL) throws -> Result<IntentFile?, ArgumentError>? {
+        guard FileManager.default.fileExists(atPath: responseURL.path),
+              let rawData = try? Data(contentsOf: responseURL),
+              !rawData.isEmpty,
+              let parsed = try? JSONSerialization.jsonObject(with: rawData),
+              let dict = parsed as? [String: Any] else {
+            return nil
+        }
+
+        let success = (dict["success"] as? Bool) ?? false
+        if !success {
+            let errorText = (dict["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (dict["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "应用动作执行失败。"
+            return .failure(ArgumentError(message: errorText))
+        }
+
+        let kind = (dict["kind"] as? String) ?? "auto"
+        switch kind {
+        case "empty":
+            return .success(nil)
+
+        case "file":
+            guard let fileBytes = try? Data(contentsOf: binaryURL) else {
+                return .success(nil)
+            }
+            let typeID = (dict["typeIdentifier"] as? String) ?? ""
+            let utType = UTType(typeID) ?? .data
+            let defaultName = utType.preferredFilenameExtension.map { "output.\($0)" } ?? "output"
+            let filename = (dict["filename"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? defaultName
+            return .success(IntentFile(data: fileBytes, filename: filename, type: utType))
+
+        case "text":
+            guard let textValue = dict["value"] as? String else {
+                return .success(nil)
+            }
+            return .success(IntentFile(data: Data(textValue.utf8), filename: "output.txt", type: .plainText))
+
+        case "json":
+            guard let payload = dict["value"], !(payload is NSNull), JSONSerialization.isValidJSONObject(payload) else {
+                return .success(nil)
+            }
+            let encoded = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+            return .success(IntentFile(data: encoded, filename: "output.json", type: .json))
+
+        default:
+            if let text = (dict["text"] as? String), !text.isEmpty {
+                return .success(IntentFile(data: Data(text.utf8), filename: "output.txt", type: .plainText))
+            }
+            return .success(nil)
+        }
+    }
+}

@@ -1,98 +1,12 @@
 #import "ShortcutBridge.h"
+#import "ShortcutBridgePrivate.h"
 #import "../LiveContainer/utils.h"
+#import <CoreFoundation/CoreFoundation.h>
 #import <UIKit/UIKit.h>
-#import <bsm/audit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <os/lock.h>
-
-@interface LCBridgeLNPrimitiveValueType : NSObject
-+ (instancetype)stringValueType;
-+ (instancetype)boolValueType;
-+ (instancetype)intValueType;
-+ (instancetype)int8ValueType;
-+ (instancetype)int16ValueType;
-+ (instancetype)int32ValueType;
-+ (instancetype)int64ValueType;
-+ (instancetype)doubleValueType;
-+ (instancetype)URLValueType;
-+ (instancetype)attributedStringValueType;
-- (instancetype)initWithTypeIdentifier:(NSInteger)typeIdentifier;
-@end
-
-@interface LCBridgeLNSearchCriteriaValueType : NSObject
-+ (instancetype)stringValueType;
-@end
-
-@interface LCBridgeLNStringSearchCriteria : NSObject
-- (instancetype)initWithTerm:(NSString *)term;
-@end
-
-@interface LCBridgeLNLinkEnumerationValueType : NSObject
-- (instancetype)initWithEnumerationIdentifier:(NSString *)enumerationIdentifier;
-@end
-
-@interface LCBridgeLNValue : NSObject
-- (instancetype)initWithValue:(id)value valueType:(id)valueType;
-- (nullable id)value;
-- (nullable id)displayRepresentation;
-@end
-
-@interface LCBridgeLNDisplayRepresentation : NSObject
-- (nullable id)title;
-@end
-
-@interface LCBridgeLNProperty : NSObject
-- (NSString *)identifier;
-- (nullable LCBridgeLNValue *)value;
-@end
-
-@interface LCBridgeLNEntity : NSObject
-- (NSString *)identifier;
-- (nullable NSArray<LCBridgeLNProperty *> *)properties;
-@end
-
-@interface LCBridgeLNParameter : NSObject
-- (instancetype)initWithIdentifier:(NSString *)identifier value:(nullable id)value;
-@end
-
-@interface LCBridgeLNAction : NSObject
-- (instancetype)initWithIdentifier:(NSString *)identifier parameters:(NSArray *)parameters;
-- (instancetype)initWithIdentifier:(NSString *)identifier
-                   mangledTypeName:(NSString *)mangledTypeName
-                    openAppWhenRun:(BOOL)openAppWhenRun
-                        parameters:(NSArray *)parameters;
-@end
-
-@interface LCBridgeLNActionExecutorOptions : NSObject
-@property(nonatomic, copy) NSString *clientLabel;
-@property(nonatomic) NSInteger kind;
-@property(nonatomic) BOOL donateToTranscript;
-@end
-
-@interface LCBridgeLNDialog : NSObject
-- (nullable id)fullString;
-@end
-
-@interface LCBridgeLNActionOutput : NSObject
-- (nullable LCBridgeLNValue *)value;
-- (nullable LCBridgeLNDialog *)dialog;
-@end
-
-@interface LCBridgeLNSuccessResult : NSObject
-- (nullable LCBridgeLNActionOutput *)output;
-@end
-
-typedef void (^LCBridgePerformCompletion)(LCBridgeLNSuccessResult * _Nullable result, NSError * _Nullable error);
-
-@interface LCBridgeLNAppContext : NSObject
-- (void)performAction:(id)action
-              options:(id)options
-    reportingProgress:(NSProgress *)progress
-             delegate:(nullable id)delegate
-           auditToken:(audit_token_t *)auditToken
-    completionHandler:(LCBridgePerformCompletion)completion;
-@end
 
 static os_unfair_lock gBridgeLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableSet<NSString *> *gHandledRequests = nil;
@@ -126,30 +40,25 @@ static BOOL LCMarkRequestHandledOnce(NSString *requestId) {
     return !alreadyHandled;
 }
 
-static void LCWriteBridgeResponse(NSString *responsesDir,
-                                  NSString *requestId,
-                                  BOOL success,
-                                  NSString * _Nullable text,
-                                  id _Nullable dataObj,
-                                  NSString * _Nullable errorMsg) {
+static void LCWriteBridgeEnvelope(NSString *responsesDir, NSString *requestId, NSDictionary *envelope) {
     [NSFileManager.defaultManager createDirectoryAtPath:responsesDir withIntermediateDirectories:YES attributes:nil error:nil];
-    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
-    payload[@"success"] = @(success);
-    payload[@"text"] = text ?: (errorMsg ?: (success ? @"执行成功" : @"执行失败"));
-    payload[@"data"] = (dataObj && [NSJSONSerialization isValidJSONObject:dataObj])
-        ? dataObj
-        : (dataObj ? @{ @"value": [dataObj description] } : [NSNull null]);
-    payload[@"error"] = errorMsg ?: [NSNull null];
-
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:envelope options:0 error:nil];
     if (!jsonData) return;
     NSString *responsePath = [responsesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.json", requestId]];
     [jsonData writeToFile:responsePath options:NSDataWritingAtomic error:nil];
 }
 
+static void LCWriteBridgeFailure(NSString *responsesDir, NSString *requestId, NSString *errorMsg) {
+    LCWriteBridgeEnvelope(responsesDir, requestId, @{
+        @"success": @NO,
+        @"error": errorMsg ?: @"执行失败"
+    });
+}
+
 static id LCSerializeLNObject(id _Nullable obj, NSUInteger depth) {
     if (!obj || obj == [NSNull null] || depth > 6) return [NSNull null];
     if ([obj isKindOfClass:NSString.class] || [obj isKindOfClass:NSNumber.class]) return obj;
+    if ([obj isKindOfClass:NSAttributedString.class]) return [(NSAttributedString *)obj string] ?: @"";
     if ([obj isKindOfClass:NSURL.class]) return [(NSURL *)obj absoluteString] ?: @"";
     if ([obj isKindOfClass:NSDate.class]) {
         static NSISO8601DateFormatter *isoFormatter;
@@ -186,9 +95,6 @@ static id LCSerializeLNObject(id _Nullable obj, NSUInteger depth) {
     if (lnEntityClass && [obj isKindOfClass:lnEntityClass]) {
         LCBridgeLNEntity *entity = (LCBridgeLNEntity *)obj;
         NSMutableDictionary *entityDict = [NSMutableDictionary dictionary];
-        if ([entity respondsToSelector:@selector(identifier)] && entity.identifier) {
-            entityDict[@"id"] = [entity.identifier description];
-        }
         if ([entity respondsToSelector:@selector(properties)]) {
             for (LCBridgeLNProperty *prop in entity.properties) {
                 if ([prop respondsToSelector:@selector(identifier)] && [prop respondsToSelector:@selector(value)] && prop.identifier.length > 0) {
@@ -196,9 +102,137 @@ static id LCSerializeLNObject(id _Nullable obj, NSUInteger depth) {
                 }
             }
         }
+        if (entityDict[@"id"] == nil && [entity respondsToSelector:@selector(identifier)] && entity.identifier) {
+            entityDict[@"id"] = [entity.identifier description];
+        }
         return entityDict;
     }
     return [obj description];
+}
+
+/// Write the Guest App's raw output directly without any synthetic wrapper message.
+static void LCWriteBridgeSuccessFromOutput(NSString *responsesDir,
+                                           NSString *requestId,
+                                           LCBridgeLNSuccessResult * _Nullable result) {
+    [NSFileManager.defaultManager createDirectoryAtPath:responsesDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    id rawInner = nil;
+    LCBridgeLNValue *topLNValue = nil;
+    NSString *dialogString = nil;
+
+    if ([result respondsToSelector:@selector(output)] && result.output) {
+        LCBridgeLNActionOutput *output = result.output;
+        if ([output respondsToSelector:@selector(value)] && output.value) {
+            topLNValue = output.value;
+            if ([topLNValue respondsToSelector:@selector(value)]) {
+                rawInner = topLNValue.value;
+            }
+        }
+        if ([output respondsToSelector:@selector(dialog)] && output.dialog) {
+            LCBridgeLNDialog *dialog = output.dialog;
+            if ([dialog respondsToSelector:@selector(fullString)] && dialog.fullString) {
+                dialogString = [dialog.fullString description];
+            }
+        }
+    }
+
+    // 1. Direct binary / file output (IntentFile / INFile / NSData / file NSURL)
+    Class inFileClass = NSClassFromString(@"INFile");
+    if (inFileClass && rawInner && [rawInner isKindOfClass:inFileClass]) {
+        LCBridgeINFile *inFile = (LCBridgeINFile *)rawInner;
+        NSData *bytes = [inFile respondsToSelector:@selector(data)] ? inFile.data : nil;
+        if (!bytes && [inFile respondsToSelector:@selector(fileURL)] && inFile.fileURL) {
+            bytes = [NSData dataWithContentsOfURL:inFile.fileURL];
+        }
+        if (bytes) {
+            NSString *binPath = [responsesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.bin", requestId]];
+            [bytes writeToFile:binPath options:NSDataWritingAtomic error:nil];
+            LCWriteBridgeEnvelope(responsesDir, requestId, @{
+                @"success": @YES,
+                @"kind": @"file",
+                @"filename": ([inFile respondsToSelector:@selector(filename)] && inFile.filename) ? inFile.filename : @"",
+                @"typeIdentifier": ([inFile respondsToSelector:@selector(typeIdentifier)] && inFile.typeIdentifier) ? inFile.typeIdentifier : @"public.data"
+            });
+            return;
+        }
+    }
+
+    if ([rawInner isKindOfClass:NSData.class]) {
+        NSString *binPath = [responsesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.bin", requestId]];
+        [(NSData *)rawInner writeToFile:binPath options:NSDataWritingAtomic error:nil];
+        LCWriteBridgeEnvelope(responsesDir, requestId, @{
+            @"success": @YES,
+            @"kind": @"file",
+            @"filename": @"output.bin",
+            @"typeIdentifier": @"public.data"
+        });
+        return;
+    }
+
+    if ([rawInner isKindOfClass:NSURL.class] && [(NSURL *)rawInner isFileURL]) {
+        NSURL *fileURL = (NSURL *)rawInner;
+        NSData *bytes = [NSData dataWithContentsOfURL:fileURL];
+        if (bytes) {
+            NSString *binPath = [responsesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.bin", requestId]];
+            [bytes writeToFile:binPath options:NSDataWritingAtomic error:nil];
+            UTType *utType = fileURL.pathExtension.length > 0 ? [UTType typeWithFilenameExtension:fileURL.pathExtension] : nil;
+            LCWriteBridgeEnvelope(responsesDir, requestId, @{
+                @"success": @YES,
+                @"kind": @"file",
+                @"filename": fileURL.lastPathComponent ?: @"output",
+                @"typeIdentifier": utType.identifier ?: @"public.data"
+            });
+            return;
+        }
+    }
+
+    // 2. Scalar / structured / entity return values
+    if (topLNValue) {
+        id serialized = LCSerializeLNObject(topLNValue, 0);
+        if ([serialized isKindOfClass:NSString.class]) {
+            LCWriteBridgeEnvelope(responsesDir, requestId, @{
+                @"success": @YES,
+                @"kind": @"text",
+                @"value": serialized
+            });
+            return;
+        }
+        if ([serialized isKindOfClass:NSNumber.class]) {
+            NSNumber *num = (NSNumber *)serialized;
+            BOOL isBool = CFGetTypeID((__bridge CFTypeRef)num) == CFBooleanGetTypeID();
+            NSString *numText = isBool ? (num.boolValue ? @"true" : @"false") : num.stringValue;
+            LCWriteBridgeEnvelope(responsesDir, requestId, @{
+                @"success": @YES,
+                @"kind": @"text",
+                @"value": numText
+            });
+            return;
+        }
+        if (serialized && serialized != [NSNull null] && [NSJSONSerialization isValidJSONObject:serialized]) {
+            LCWriteBridgeEnvelope(responsesDir, requestId, @{
+                @"success": @YES,
+                @"kind": @"json",
+                @"value": serialized
+            });
+            return;
+        }
+    }
+
+    // 3. Dialog-only return (e.g. ProvidesDialog without ReturnsValue)
+    if (dialogString.length > 0) {
+        LCWriteBridgeEnvelope(responsesDir, requestId, @{
+            @"success": @YES,
+            @"kind": @"text",
+            @"value": dialogString
+        });
+        return;
+    }
+
+    // 4. True Void return: app returned nothing -> pass through empty/nil
+    LCWriteBridgeEnvelope(responsesDir, requestId, @{
+        @"success": @YES,
+        @"kind": @"empty"
+    });
 }
 
 static NSArray * _Nullable LCBuildLNParameters(NSDictionary *parameters,
@@ -305,18 +339,17 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
 
     NSData *requestData = [NSData dataWithContentsOfFile:requestPath];
     if (!requestData) {
-        LCWriteBridgeResponse(responsesDir, requestId, NO, nil, nil, @"找不到对应的动作请求文件。");
+        LCWriteBridgeFailure(responsesDir, requestId, @"找不到对应的动作请求文件。");
         return;
     }
 
     NSDictionary *request = [NSJSONSerialization JSONObjectWithData:requestData options:0 error:nil];
     if (![request isKindOfClass:NSDictionary.class]) {
-        LCWriteBridgeResponse(responsesDir, requestId, NO, nil, nil, @"动作请求文件格式无效。");
+        LCWriteBridgeFailure(responsesDir, requestId, @"动作请求文件格式无效。");
         return;
     }
 
     NSString *intentId = [request[@"intentIdentifier"] isKindOfClass:NSString.class] ? request[@"intentIdentifier"] : @"";
-    NSString *actionName = [request[@"actionName"] isKindOfClass:NSString.class] ? request[@"actionName"] : intentId;
     NSString *mangledTypeName = [request[@"mangledTypeName"] isKindOfClass:NSString.class] ? request[@"mangledTypeName"] : @"";
     NSString *bundlePath = [request[@"bundlePath"] isKindOfClass:NSString.class] ? request[@"bundlePath"] : @"";
     BOOL openAppWhenRun = [request[@"openAppWhenRun"] respondsToSelector:@selector(boolValue)] ? [request[@"openAppWhenRun"] boolValue] : NO;
@@ -324,7 +357,7 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
     NSDictionary *parameterTypes = [request[@"parameterTypes"] isKindOfClass:NSDictionary.class] ? request[@"parameterTypes"] : @{};
 
     if (intentId.length == 0) {
-        LCWriteBridgeResponse(responsesDir, requestId, NO, nil, nil, @"动作请求缺少 intentIdentifier。");
+        LCWriteBridgeFailure(responsesDir, requestId, @"动作请求缺少 intentIdentifier。");
         return;
     }
 
@@ -332,7 +365,7 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
         NSString *subBundlePath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:bundlePath];
         [[NSBundle bundleWithPath:subBundlePath] load];
     } else if ([bundlePath hasPrefix:@"PlugIns/"]) {
-        LCWriteBridgeResponse(responsesDir, requestId, NO, nil, nil, @"该动作位于独立扩展进程（PlugIns），暂不支持由宿主应用进程代执行。");
+        LCWriteBridgeFailure(responsesDir, requestId, @"该动作位于独立扩展进程（PlugIns），暂不支持由宿主应用进程代执行。");
         return;
     }
 
@@ -344,14 +377,14 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
     Class optionsClass = NSClassFromString(@"LNActionExecutorOptions");
     Class contextClass = NSClassFromString(@"LNAppContext");
     if (!actionClass || !optionsClass || !contextClass) {
-        LCWriteBridgeResponse(responsesDir, requestId, NO, nil, nil, @"当前系统环境不支持 AppIntents 进程内执行器。");
+        LCWriteBridgeFailure(responsesDir, requestId, @"当前系统环境不支持 AppIntents 进程内执行器。");
         return;
     }
 
     NSString *paramError = nil;
     NSArray *lnParams = LCBuildLNParameters(parameters, parameterTypes, &paramError);
     if (!lnParams) {
-        LCWriteBridgeResponse(responsesDir, requestId, NO, nil, nil, paramError ?: @"动作参数构造失败。");
+        LCWriteBridgeFailure(responsesDir, requestId, paramError ?: @"动作参数构造失败。");
         return;
     }
 
@@ -367,7 +400,7 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
     }
 
     if (!action) {
-        LCWriteBridgeResponse(responsesDir, requestId, NO, nil, nil, @"无法初始化目标 AppIntent 动作实例。");
+        LCWriteBridgeFailure(responsesDir, requestId, @"无法初始化目标 AppIntent 动作实例。");
         return;
     }
 
@@ -387,42 +420,10 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
                 auditToken:&auditToken
          completionHandler:^(LCBridgeLNSuccessResult * _Nullable result, NSError * _Nullable error) {
         if (error) {
-            LCWriteBridgeResponse(responsesDir, requestId, NO, error.localizedDescription, nil, error.localizedDescription);
+            LCWriteBridgeFailure(responsesDir, requestId, error.localizedDescription);
             return;
         }
-
-        NSString *dialogString = nil;
-        id serializedOutput = nil;
-        if ([result respondsToSelector:@selector(output)] && result.output) {
-            LCBridgeLNActionOutput *output = result.output;
-            if ([output respondsToSelector:@selector(dialog)] && output.dialog) {
-                LCBridgeLNDialog *dialog = output.dialog;
-                if ([dialog respondsToSelector:@selector(fullString)] && dialog.fullString) {
-                    dialogString = [dialog.fullString description];
-                }
-            }
-            if ([output respondsToSelector:@selector(value)] && output.value) {
-                serializedOutput = LCSerializeLNObject(output.value, 0);
-            }
-        }
-
-        NSDictionary *responseData = [serializedOutput isKindOfClass:NSDictionary.class]
-            ? (NSDictionary *)serializedOutput
-            : ((serializedOutput && serializedOutput != [NSNull null])
-                ? @{ @"value": serializedOutput }
-                : @{ @"completed": @YES, @"intentIdentifier": intentId });
-
-        NSString *summaryText = nil;
-        if (dialogString.length > 0) {
-            summaryText = dialogString;
-        } else if ([serializedOutput isKindOfClass:NSString.class] && [(NSString *)serializedOutput length] > 0) {
-            summaryText = (NSString *)serializedOutput;
-        } else if ([serializedOutput isKindOfClass:NSNumber.class]) {
-            summaryText = [(NSNumber *)serializedOutput stringValue];
-        } else {
-            summaryText = [NSString stringWithFormat:@"「%@」执行完成。", actionName];
-        }
-        LCWriteBridgeResponse(responsesDir, requestId, YES, summaryText, responseData, nil);
+        LCWriteBridgeSuccessFromOutput(responsesDir, requestId, result);
     }];
 }
 
@@ -434,7 +435,6 @@ static void LCDispatchBridgeRequestWhenReady(NSString *requestId) {
             });
             return;
         }
-        // Reason: On cold launch, wait briefly until scene activation finishes mounting root UI before running foreground intents.
         __block BOOL fired = NO;
         __block id observer = nil;
         void (^triggerOnce)(void) = ^{

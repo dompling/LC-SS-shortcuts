@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @available(iOS 17.0, *)
 struct RunGuestActionIntent: AppIntent {
     static let title: LocalizedStringResource = "运行应用动作"
-    static let description = IntentDescription("在所选 LiveContainer 应用或内置组件中执行快捷指令动作，支持直接接收系统「词典」、「设置应用动作参数」或「准备应用动作参数」输出，并返回结构化结果。")
+    static let description = IntentDescription("在所选 LiveContainer 应用或内置组件中执行快捷指令动作，并将目标应用的原始返回结果（文本、文件、图片、词典或无返回）原样透传给快捷指令。")
     static let openAppWhenRun = false
 
     @Parameter(title: "应用")
@@ -30,7 +30,7 @@ struct RunGuestActionIntent: AppIntent {
 
     @Parameter(
         title: "启动应用执行",
-        description: "开启后会自动唤起目标应用执行动作并等待结构化结果返回。",
+        description: "开启后会自动唤起目标应用执行动作并原样返回其输出结果。",
         default: true
     )
     var launchAppIfNeeded: Bool
@@ -49,7 +49,7 @@ struct RunGuestActionIntent: AppIntent {
         }
     }
 
-    func perform() async throws -> some IntentResult & ReturnsValue<GuestActionResultEntity> {
+    func perform() async throws -> some IntentResult & ReturnsValue<IntentFile?> {
         guard let chosenApp = GuestShortcutOptions.app(withID: app.id),
               let chosenAction = chosenApp.actions.first(where: { $0.id == action.id }) else {
             throw ArgumentError(message: "所选应用或动作已变化，请重新选择。")
@@ -75,12 +75,12 @@ struct RunGuestActionIntent: AppIntent {
             checkRequired: true
         )
 
-        let result = try await GuestShortcutBridge.execute(
+        let rawOutput = try await GuestShortcutBridge.execute(
             app: chosenApp,
             action: chosenAction,
             parameters: resolvedParameters,
             launchAppIfNeeded: launchAppIfNeeded
         )
-        return .result(value: result)
+        return .result(value: rawOutput)
     }
 }
