@@ -25,7 +25,8 @@ private func instantiateAppEnum<E: AppEnum>(_ enumType: E.Type, from rawString: 
         return exact
     }
     for candidate in E.allCases {
-        if String(describing: candidate.rawValue).caseInsensitiveCompare(rawString) == .orderedSame {
+        if String(describing: candidate.rawValue).caseInsensitiveCompare(rawString) == .orderedSame ||
+           String(describing: candidate).caseInsensitiveCompare(rawString) == .orderedSame {
             return candidate
         }
     }
@@ -422,6 +423,7 @@ public final class ShortcutBridgeDirectRunner: NSObject {
     }
 
     private static func writeEnvelope(_ dict: [String: Any], responsesDir: String, requestId: String) {
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
         try? FileManager.default.createDirectory(atPath: responsesDir, withIntermediateDirectories: true)
         guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else { return }
         let outURL = URL(fileURLWithPath: responsesDir).appendingPathComponent("\(requestId).json")

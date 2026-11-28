@@ -86,6 +86,9 @@ typedef void (^LCBridgePerformCompletion)(LCBridgeLNSuccessResult * _Nullable re
 
 @interface LCShortcutBridgeGuestLogger : NSObject
 + (void)logStage:(NSString *)stage message:(NSString *)message;
++ (void)installLifecycleHooksWithIsLiveProcess:(BOOL)isLiveProcess
+                                   isSideStore:(BOOL)isSideStore
+                                    urlHandler:(void (^)(NSURL *url))urlHandler;
 @end
 
 @interface LCShortcutBridgeDirectRunner : NSObject

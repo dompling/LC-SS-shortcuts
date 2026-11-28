@@ -29,9 +29,9 @@ struct RunGuestActionIntent: AppIntent {
     var promptMissing: Bool
 
     @Parameter(
-        title: "启动应用执行",
-        description: "开启后会自动唤起目标应用执行动作并原样返回其输出结果。",
-        default: true
+        title: "前台打开应用",
+        description: "开启时会切到目标应用前台界面执行；关闭时优先通过 LiveProcess 在后台静默执行并返回结果（动作本身要求打开界面的除外）。",
+        default: false
     )
     var launchAppIfNeeded: Bool
 

@@ -1,6 +1,9 @@
 import AppIntents
 import CoreFoundation
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 private struct AnyEncodableBox: Encodable {
     let base: any Encodable
@@ -105,6 +108,113 @@ public final class ShortcutBridgeGuestLogger: NSObject {
             try? data.write(to: fileURL, options: [.atomic])
         }
     }
+
+    #if canImport(UIKit)
+    private static let darwinObserverToken = NSObject()
+    private static var darwinUrlHandler: (@Sendable (NSURL) -> Void)?
+    private static var darwinIsSideStore = false
+
+    @objc(installLifecycleHooksWithIsLiveProcess:isSideStore:urlHandler:)
+    public static func installLifecycleHooks(
+        isLiveProcess: Bool,
+        isSideStore: Bool,
+        urlHandler: @escaping @Sendable (NSURL) -> Void
+    ) {
+        darwinUrlHandler = urlHandler
+        darwinIsSideStore = isSideStore
+
+        let triggerLaunchURL: @Sendable (String) -> Void = { source in
+            guard let udClass = UserDefaults.self as AnyObject?,
+                  udClass.responds(to: NSSelectorFromString("lcLaunchURL")),
+                  let launchText = udClass.perform(NSSelectorFromString("lcLaunchURL"))?.takeUnretainedValue() as? String,
+                  !launchText.isEmpty,
+                  let url = NSURL(string: launchText) else {
+                return
+            }
+            Self.log("Lifecycle", "检测到启动桥接链接(\(source)): \(launchText)")
+            urlHandler(url)
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            triggerLaunchURL("didBecomeActive")
+        }
+
+        if isLiveProcess {
+            log("LiveProcess", "已在后台静默进程加载 ShortcutBridge")
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didFinishLaunchingNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    triggerLaunchURL("LiveProcess.didFinishLaunching")
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                triggerLaunchURL("LiveProcess.fallbackTimer")
+                Self.scanPendingRequests()
+            }
+        }
+
+        let callback: CFNotificationCallback = { _, _, _, _, _ in
+            ShortcutBridgeGuestLogger.scanPendingRequests()
+        }
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(darwinObserverToken).toOpaque(),
+            callback,
+            "com.kdt.livecontainer.shortcut-bridge.poke" as CFString,
+            nil,
+            .deliverImmediately
+        )
+    }
+
+    private static func scanPendingRequests() {
+        guard let handler = darwinUrlHandler,
+              let udClass = UserDefaults.self as AnyObject?,
+              udClass.responds(to: NSSelectorFromString("lcAppGroupPath")),
+              let groupPath = udClass.perform(NSSelectorFromString("lcAppGroupPath"))?.takeUnretainedValue() as? String,
+              !groupPath.isEmpty else {
+            return
+        }
+        let bridgeRoot = URL(fileURLWithPath: groupPath).appendingPathComponent("LiveContainer/ShortcutBridge", isDirectory: true)
+        let requestsDir = bridgeRoot.appendingPathComponent("requests", isDirectory: true)
+        let responsesDir = bridgeRoot.appendingPathComponent("responses", isDirectory: true)
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: requestsDir, includingPropertiesForKeys: nil) else { return }
+
+        let currentBundleId = Bundle.main.bundleIdentifier ?? ""
+        let currentFolder = Bundle.main.bundleURL.lastPathComponent
+
+        for file in files where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let requestId = json["requestId"] as? String,
+                  !requestId.isEmpty else {
+                continue
+            }
+            let responseFile = responsesDir.appendingPathComponent("\(requestId).json")
+            if fm.fileExists(atPath: responseFile.path) { continue }
+
+            let targetAppId = (json["appId"] as? String) ?? ""
+            let targetBundleId = (json["bundleIdentifier"] as? String) ?? ""
+            let targetFolder = (json["bundleFolderName"] as? String) ?? ""
+
+            let matches = (darwinIsSideStore && targetAppId == "builtin:SideStore")
+                || (!currentBundleId.isEmpty && targetBundleId == currentBundleId)
+                || (!currentFolder.isEmpty && targetFolder == currentFolder)
+
+            if matches, let url = NSURL(string: "livecontainer-shortcut://execute?requestId=\(requestId)") {
+                log("DarwinPoke", "匹配到待处理请求 requestId=\(requestId)")
+                handler(url)
+            }
+        }
+    }
+    #endif
 }
 
 @available(iOS 16.0, *)

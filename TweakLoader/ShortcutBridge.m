@@ -41,6 +41,7 @@ static BOOL LCMarkRequestHandledOnce(NSString *requestId) {
 }
 
 static void LCWriteBridgeEnvelope(NSString *responsesDir, NSString *requestId, NSDictionary *envelope) {
+    [NSUserDefaults.standardUserDefaults synchronize];
     [NSFileManager.defaultManager createDirectoryAtPath:responsesDir withIntermediateDirectories:YES attributes:nil error:nil];
     NSData *jsonData = [NSJSONSerialization dataWithJSONObject:envelope options:0 error:nil];
     if (!jsonData) return;
@@ -484,13 +485,12 @@ BOOL LCShortcutBridgeHandleURL(NSURL * _Nullable url) {
 __attribute__((constructor))
 static void LCShortcutBridgeInit(void) {
     if (!NSUserDefaults.lcGuestAppId && !NSUserDefaults.isSideStore) return;
-    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                    object:nil
-                                                     queue:[NSOperationQueue mainQueue]
-                                                usingBlock:^(NSNotification * _Nonnull note) {
-        NSString *launchURLText = NSUserDefaults.lcLaunchURL;
-        if (launchURLText.length == 0) return;
-        NSURL *launchURL = [NSURL URLWithString:launchURLText];
-        if (LCShortcutBridgeIsBridgeURL(launchURL)) LCShortcutBridgeHandleURL(launchURL);
-    }];
+    if (@available(iOS 16.0, *)) {
+        Class loggerCls = NSClassFromString(@"LCShortcutBridgeGuestLogger");
+        if (loggerCls && [loggerCls respondsToSelector:@selector(installLifecycleHooksWithIsLiveProcess:isSideStore:urlHandler:)]) {
+            [loggerCls installLifecycleHooksWithIsLiveProcess:NSUserDefaults.isLiveProcess
+                                                  isSideStore:NSUserDefaults.isSideStore
+                                                   urlHandler:^(NSURL *url) { LCShortcutBridgeHandleURL(url); }];
+        }
+    }
 }
