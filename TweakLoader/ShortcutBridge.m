@@ -10,9 +10,22 @@
 + (instancetype)stringValueType;
 + (instancetype)boolValueType;
 + (instancetype)intValueType;
++ (instancetype)int8ValueType;
++ (instancetype)int16ValueType;
++ (instancetype)int32ValueType;
++ (instancetype)int64ValueType;
 + (instancetype)doubleValueType;
 + (instancetype)URLValueType;
++ (instancetype)attributedStringValueType;
 - (instancetype)initWithTypeIdentifier:(NSInteger)typeIdentifier;
+@end
+
+@interface LCBridgeLNSearchCriteriaValueType : NSObject
++ (instancetype)stringValueType;
+@end
+
+@interface LCBridgeLNStringSearchCriteria : NSObject
+- (instancetype)initWithTerm:(NSString *)term;
 @end
 
 @interface LCBridgeLNLinkEnumerationValueType : NSObject
@@ -27,7 +40,6 @@
 
 @interface LCBridgeLNDisplayRepresentation : NSObject
 - (nullable id)title;
-- (nullable id)subtitle;
 @end
 
 @interface LCBridgeLNProperty : NSObject
@@ -86,18 +98,13 @@ static os_unfair_lock gBridgeLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableSet<NSString *> *gHandledRequests = nil;
 
 static BOOL LCIsSafeRequestIdentifier(NSString * _Nullable requestId) {
-    if (requestId.length == 0 || requestId.length > 128) {
-        return NO;
-    }
+    if (requestId.length == 0 || requestId.length > 128) return NO;
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF-_"];
-    NSCharacterSet *disallowed = [allowed invertedSet];
-    return [requestId rangeOfCharacterFromSet:disallowed].location == NSNotFound;
+    return [requestId rangeOfCharacterFromSet:[allowed invertedSet]].location == NSNotFound;
 }
 
 static NSString * _Nullable LCExtractRequestId(NSURL * _Nullable url) {
-    if (!LCShortcutBridgeIsBridgeURL(url)) {
-        return nil;
-    }
+    if (!LCShortcutBridgeIsBridgeURL(url)) return nil;
     NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
     for (NSURLQueryItem *item in components.queryItems) {
         if ([item.name isEqualToString:@"requestId"] && LCIsSafeRequestIdentifier(item.value)) {
@@ -109,14 +116,10 @@ static NSString * _Nullable LCExtractRequestId(NSURL * _Nullable url) {
 
 static BOOL LCMarkRequestHandledOnce(NSString *requestId) {
     os_unfair_lock_lock(&gBridgeLock);
-    if (!gHandledRequests) {
-        gHandledRequests = [NSMutableSet new];
-    }
+    if (!gHandledRequests) gHandledRequests = [NSMutableSet new];
     BOOL alreadyHandled = [gHandledRequests containsObject:requestId];
     if (!alreadyHandled) {
-        if (gHandledRequests.count >= 256) {
-            [gHandledRequests removeAllObjects];
-        }
+        if (gHandledRequests.count >= 256) [gHandledRequests removeAllObjects];
         [gHandledRequests addObject:requestId];
     }
     os_unfair_lock_unlock(&gBridgeLock);
@@ -129,10 +132,7 @@ static void LCWriteBridgeResponse(NSString *responsesDir,
                                   NSString * _Nullable text,
                                   id _Nullable dataObj,
                                   NSString * _Nullable errorMsg) {
-    [NSFileManager.defaultManager createDirectoryAtPath:responsesDir
-                            withIntermediateDirectories:YES
-                                             attributes:nil
-                                                  error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:responsesDir withIntermediateDirectories:YES attributes:nil error:nil];
     NSMutableDictionary *payload = [NSMutableDictionary dictionary];
     payload[@"success"] = @(success);
     payload[@"text"] = text ?: (errorMsg ?: (success ? @"执行成功" : @"执行失败"));
@@ -141,38 +141,25 @@ static void LCWriteBridgeResponse(NSString *responsesDir,
         : (dataObj ? @{ @"value": [dataObj description] } : [NSNull null]);
     payload[@"error"] = errorMsg ?: [NSNull null];
 
-    NSError *jsonErr = nil;
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&jsonErr];
-    if (!jsonData) {
-        return;
-    }
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!jsonData) return;
     NSString *responsePath = [responsesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.json", requestId]];
     [jsonData writeToFile:responsePath options:NSDataWritingAtomic error:nil];
 }
 
 static id LCSerializeLNObject(id _Nullable obj, NSUInteger depth) {
-    if (!obj || obj == [NSNull null] || depth > 6) {
-        return [NSNull null];
-    }
-    if ([obj isKindOfClass:NSString.class] || [obj isKindOfClass:NSNumber.class]) {
-        return obj;
-    }
-    if ([obj isKindOfClass:NSURL.class]) {
-        return [(NSURL *)obj absoluteString] ?: @"";
-    }
+    if (!obj || obj == [NSNull null] || depth > 6) return [NSNull null];
+    if ([obj isKindOfClass:NSString.class] || [obj isKindOfClass:NSNumber.class]) return obj;
+    if ([obj isKindOfClass:NSURL.class]) return [(NSURL *)obj absoluteString] ?: @"";
     if ([obj isKindOfClass:NSDate.class]) {
         static NSISO8601DateFormatter *isoFormatter;
         static dispatch_once_t onceToken;
-        dispatch_once(&onceToken, ^{
-            isoFormatter = [[NSISO8601DateFormatter alloc] init];
-        });
+        dispatch_once(&onceToken, ^{ isoFormatter = [[NSISO8601DateFormatter alloc] init]; });
         return [isoFormatter stringFromDate:(NSDate *)obj];
     }
     if ([obj isKindOfClass:NSArray.class]) {
         NSMutableArray *mapped = [NSMutableArray array];
-        for (id item in (NSArray *)obj) {
-            [mapped addObject:LCSerializeLNObject(item, depth + 1)];
-        }
+        for (id item in (NSArray *)obj) [mapped addObject:LCSerializeLNObject(item, depth + 1)];
         return mapped;
     }
     if ([obj isKindOfClass:NSDictionary.class]) {
@@ -191,9 +178,7 @@ static id LCSerializeLNObject(id _Nullable obj, NSUInteger depth) {
         }
         if ([lnVal respondsToSelector:@selector(displayRepresentation)] && lnVal.displayRepresentation) {
             LCBridgeLNDisplayRepresentation *rep = lnVal.displayRepresentation;
-            if ([rep respondsToSelector:@selector(title)] && rep.title) {
-                return [rep.title description];
-            }
+            if ([rep respondsToSelector:@selector(title)] && rep.title) return [rep.title description];
         }
     }
 
@@ -206,17 +191,13 @@ static id LCSerializeLNObject(id _Nullable obj, NSUInteger depth) {
         }
         if ([entity respondsToSelector:@selector(properties)]) {
             for (LCBridgeLNProperty *prop in entity.properties) {
-                if ([prop respondsToSelector:@selector(identifier)] && [prop respondsToSelector:@selector(value)]) {
-                    NSString *propKey = prop.identifier;
-                    if (propKey.length > 0) {
-                        entityDict[propKey] = LCSerializeLNObject(prop.value, depth + 1);
-                    }
+                if ([prop respondsToSelector:@selector(identifier)] && [prop respondsToSelector:@selector(value)] && prop.identifier.length > 0) {
+                    entityDict[prop.identifier] = LCSerializeLNObject(prop.value, depth + 1);
                 }
             }
         }
         return entityDict;
     }
-
     return [obj description];
 }
 
@@ -227,6 +208,8 @@ static NSArray * _Nullable LCBuildLNParameters(NSDictionary *parameters,
     Class valueClass = NSClassFromString(@"LNValue");
     Class primTypeClass = NSClassFromString(@"LNPrimitiveValueType");
     Class enumTypeClass = NSClassFromString(@"LNLinkEnumerationValueType");
+    Class searchTypeClass = NSClassFromString(@"LNSearchCriteriaValueType");
+    Class searchObjClass = NSClassFromString(@"LNStringSearchCriteria");
     if (!paramClass || !valueClass || !primTypeClass) {
         if (errorOut) *errorOut = @"系统缺少 AppIntents 参数构造运行时组件。";
         return nil;
@@ -239,24 +222,27 @@ static NSArray * _Nullable LCBuildLNParameters(NSDictionary *parameters,
 
         NSDictionary *typeDesc = [parameterTypes[key] isKindOfClass:NSDictionary.class] ? parameterTypes[key] : nil;
         NSString *kind = [typeDesc[@"kind"] isKindOfClass:NSString.class] ? typeDesc[@"kind"] : @"primitive";
-
         id valueType = nil;
         id nativeVal = rawVal;
 
         if ([kind isEqualToString:@"enumeration"]) {
-            NSString *enumId = [typeDesc[@"enumerationIdentifier"] isKindOfClass:NSString.class]
-                ? typeDesc[@"enumerationIdentifier"]
-                : @"";
+            NSString *enumId = [typeDesc[@"enumerationIdentifier"] isKindOfClass:NSString.class] ? typeDesc[@"enumerationIdentifier"] : @"";
             if (!enumTypeClass || enumId.length == 0) {
                 if (errorOut) *errorOut = [NSString stringWithFormat:@"参数「%@」缺少枚举类型标识。", key];
                 return nil;
             }
             valueType = [[enumTypeClass alloc] initWithEnumerationIdentifier:enumId];
             nativeVal = [rawVal isKindOfClass:NSString.class] ? rawVal : [rawVal description];
+        } else if ([kind isEqualToString:@"searchCriteria"]) {
+            if (!searchTypeClass || !searchObjClass) {
+                if (errorOut) *errorOut = @"系统不支持 StringSearchCriteria 参数构造。";
+                return nil;
+            }
+            NSString *term = [rawVal isKindOfClass:NSString.class] ? rawVal : [rawVal description];
+            valueType = [searchTypeClass stringValueType];
+            nativeVal = [[searchObjClass alloc] initWithTerm:term];
         } else {
-            NSInteger typeId = [typeDesc[@"typeIdentifier"] respondsToSelector:@selector(integerValue)]
-                ? [typeDesc[@"typeIdentifier"] integerValue]
-                : 0;
+            NSInteger typeId = [typeDesc[@"typeIdentifier"] respondsToSelector:@selector(integerValue)] ? [typeDesc[@"typeIdentifier"] integerValue] : 0;
             switch (typeId) {
                 case 0:
                     valueType = [primTypeClass stringValueType];
@@ -266,8 +252,8 @@ static NSArray * _Nullable LCBuildLNParameters(NSDictionary *parameters,
                     valueType = [primTypeClass boolValueType];
                     nativeVal = @([rawVal respondsToSelector:@selector(boolValue)] ? [rawVal boolValue] : NO);
                     break;
-                case 2:
-                    valueType = [primTypeClass intValueType];
+                case 2: case 3: case 4: case 5: case 6:
+                    valueType = [[primTypeClass alloc] initWithTypeIdentifier:typeId];
                     nativeVal = @([rawVal respondsToSelector:@selector(longLongValue)] ? [rawVal longLongValue] : 0);
                     break;
                 case 7:
@@ -285,6 +271,12 @@ static NSArray * _Nullable LCBuildLNParameters(NSDictionary *parameters,
                     nativeVal = parsedURL;
                     break;
                 }
+                case 12: {
+                    valueType = [primTypeClass attributedStringValueType];
+                    NSString *strText = [rawVal isKindOfClass:NSString.class] ? rawVal : [rawVal description];
+                    nativeVal = [[NSAttributedString alloc] initWithString:strText];
+                    break;
+                }
                 default:
                     valueType = [[primTypeClass alloc] initWithTypeIdentifier:typeId];
                     break;
@@ -297,18 +289,14 @@ static NSArray * _Nullable LCBuildLNParameters(NSDictionary *parameters,
         }
         id lnValue = [[valueClass alloc] initWithValue:nativeVal valueType:valueType];
         id lnParam = [[paramClass alloc] initWithIdentifier:key value:lnValue];
-        if (lnParam) {
-            [result addObject:lnParam];
-        }
+        if (lnParam) [result addObject:lnParam];
     }
     return result;
 }
 
 static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
     NSString *groupPath = NSUserDefaults.lcAppGroupPath;
-    if (groupPath.length == 0) {
-        return;
-    }
+    if (groupPath.length == 0) return;
 
     NSString *bridgeRoot = [groupPath stringByAppendingPathComponent:@"LiveContainer/ShortcutBridge"];
     NSString *requestsDir = [bridgeRoot stringByAppendingPathComponent:@"requests"];
@@ -340,11 +328,9 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
         return;
     }
 
-    // Load embedded framework inside the guest app if the action lives in Frameworks/*.framework
     if ([bundlePath hasPrefix:@"Frameworks/"]) {
         NSString *subBundlePath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:bundlePath];
-        NSBundle *subBundle = [NSBundle bundleWithPath:subBundlePath];
-        [subBundle load];
+        [[NSBundle bundleWithPath:subBundlePath] load];
     } else if ([bundlePath hasPrefix:@"PlugIns/"]) {
         LCWriteBridgeResponse(responsesDir, requestId, NO, nil, nil, @"该动作位于独立扩展进程（PlugIns），暂不支持由宿主应用进程代执行。");
         return;
@@ -386,15 +372,9 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
     }
 
     LCBridgeLNActionExecutorOptions *options = [[optionsClass alloc] init];
-    if ([options respondsToSelector:@selector(setClientLabel:)]) {
-        options.clientLabel = @"LiveContainerShortcutBridge";
-    }
-    if ([options respondsToSelector:@selector(setKind:)]) {
-        options.kind = 2;
-    }
-    if ([options respondsToSelector:@selector(setDonateToTranscript:)]) {
-        options.donateToTranscript = NO;
-    }
+    if ([options respondsToSelector:@selector(setClientLabel:)]) options.clientLabel = @"LiveContainerShortcutBridge";
+    if ([options respondsToSelector:@selector(setKind:)]) options.kind = 2;
+    if ([options respondsToSelector:@selector(setDonateToTranscript:)]) options.donateToTranscript = NO;
 
     LCBridgeLNAppContext *context = [[contextClass alloc] init];
     NSProgress *progress = [NSProgress progressWithTotalUnitCount:1];
@@ -413,7 +393,6 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
 
         NSString *dialogString = nil;
         id serializedOutput = nil;
-
         if ([result respondsToSelector:@selector(output)] && result.output) {
             LCBridgeLNActionOutput *output = result.output;
             if ([output respondsToSelector:@selector(dialog)] && output.dialog) {
@@ -427,17 +406,11 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
             }
         }
 
-        NSDictionary *responseData = nil;
-        if ([serializedOutput isKindOfClass:NSDictionary.class]) {
-            responseData = (NSDictionary *)serializedOutput;
-        } else if (serializedOutput && serializedOutput != [NSNull null]) {
-            responseData = @{ @"value": serializedOutput };
-        } else {
-            responseData = @{
-                @"completed": @YES,
-                @"intentIdentifier": intentId
-            };
-        }
+        NSDictionary *responseData = [serializedOutput isKindOfClass:NSDictionary.class]
+            ? (NSDictionary *)serializedOutput
+            : ((serializedOutput && serializedOutput != [NSNull null])
+                ? @{ @"value": serializedOutput }
+                : @{ @"completed": @YES, @"intentIdentifier": intentId });
 
         NSString *summaryText = nil;
         if (dialogString.length > 0) {
@@ -449,43 +422,59 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
         } else {
             summaryText = [NSString stringWithFormat:@"「%@」执行完成。", actionName];
         }
-
         LCWriteBridgeResponse(responsesDir, requestId, YES, summaryText, responseData, nil);
     }];
+}
+
+static void LCDispatchBridgeRequestWhenReady(NSString *requestId) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (NSUserDefaults.isLiveProcess || UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                LCExecuteShortcutBridgeRequest(requestId);
+            });
+            return;
+        }
+        // Reason: On cold launch, wait briefly until scene activation finishes mounting root UI before running foreground intents.
+        __block BOOL fired = NO;
+        __block id observer = nil;
+        void (^triggerOnce)(void) = ^{
+            if (fired) return;
+            fired = YES;
+            if (observer) [NSNotificationCenter.defaultCenter removeObserver:observer];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+                           dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                LCExecuteShortcutBridgeRequest(requestId);
+            });
+        };
+        observer = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                                   object:nil
+                                                                    queue:[NSOperationQueue mainQueue]
+                                                               usingBlock:^(NSNotification * _Nonnull note) {
+            triggerOnce();
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), triggerOnce);
+    });
 }
 
 BOOL LCShortcutBridgeIsBridgeURL(NSURL * _Nullable url) {
     if (!url) return NO;
     NSString *scheme = url.scheme.lowercaseString;
     NSString *host = url.host.lowercaseString;
-    if ([scheme isEqualToString:@"livecontainer-shortcut"] && [host isEqualToString:@"execute"]) {
-        return YES;
-    }
-    if ([scheme isEqualToString:@"sidestore"] && [host isEqualToString:@"shortcut-bridge"]) {
-        return YES;
-    }
-    return NO;
+    return ([scheme isEqualToString:@"livecontainer-shortcut"] && [host isEqualToString:@"execute"]) ||
+           ([scheme isEqualToString:@"sidestore"] && [host isEqualToString:@"shortcut-bridge"]);
 }
 
 BOOL LCShortcutBridgeHandleURL(NSURL * _Nullable url) {
     NSString *requestId = LCExtractRequestId(url);
-    if (!requestId) {
-        return NO;
-    }
-    if (!LCMarkRequestHandledOnce(requestId)) {
-        return YES;
-    }
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        LCExecuteShortcutBridgeRequest(requestId);
-    });
+    if (!requestId) return NO;
+    if (!LCMarkRequestHandledOnce(requestId)) return YES;
+    LCDispatchBridgeRequestWhenReady(requestId);
     return YES;
 }
 
 __attribute__((constructor))
 static void LCShortcutBridgeInit(void) {
-    if (!NSUserDefaults.lcGuestAppId && !NSUserDefaults.isSideStore) {
-        return;
-    }
+    if (!NSUserDefaults.lcGuestAppId && !NSUserDefaults.isSideStore) return;
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                     object:nil
                                                      queue:[NSOperationQueue mainQueue]
@@ -493,8 +482,6 @@ static void LCShortcutBridgeInit(void) {
         NSString *launchURLText = NSUserDefaults.lcLaunchURL;
         if (launchURLText.length == 0) return;
         NSURL *launchURL = [NSURL URLWithString:launchURLText];
-        if (LCShortcutBridgeIsBridgeURL(launchURL)) {
-            LCShortcutBridgeHandleURL(launchURL);
-        }
+        if (LCShortcutBridgeIsBridgeURL(launchURL)) LCShortcutBridgeHandleURL(launchURL);
     }];
 }

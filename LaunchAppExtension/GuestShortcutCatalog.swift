@@ -281,13 +281,16 @@ struct GuestShortcutCatalog {
                 }
                 return (.choice(choices), .enumeration(enumID))
             }
+            if valueType?.searchCriteria?.wrapper.typeIdentifier == 0 {
+                return (.text, .searchCriteria)
+            }
             guard let typeID = valueType?.primitive?.wrapper.typeIdentifier else {
                 return (.unavailable("此参数类型需要应用内交互支持"), .unsupported)
             }
             switch typeID {
-            case 0: return (.text, .primitive(0))
+            case 0, 12: return (.text, .primitive(typeID))
             case 1: return (.boolean, .primitive(1))
-            case 2: return (.integer, .primitive(2))
+            case 2, 3, 4, 5, 6: return (.integer, .primitive(typeID))
             case 7: return (.decimal, .primitive(7))
             case 11: return (.url, .primitive(11))
             default: return (.unavailable("此参数类型需要应用内交互支持"), .unsupported)
@@ -297,6 +300,7 @@ struct GuestShortcutCatalog {
 
     private struct ValueType: Decodable {
         let primitive: Primitive?
+        let searchCriteria: Primitive?
         let entity: Entity?
         let linkEnumeration: EnumReference?
 
@@ -377,6 +381,7 @@ struct GuestShortcutField {
     enum RuntimeValueSpec: Equatable {
         case primitive(Int)
         case enumeration(String)
+        case searchCriteria
         case unsupported
 
         var bridgeDescriptor: [String: Any] {
@@ -385,6 +390,8 @@ struct GuestShortcutField {
                 return ["kind": "primitive", "typeIdentifier": typeID]
             case .enumeration(let identifier):
                 return ["kind": "enumeration", "enumerationIdentifier": identifier]
+            case .searchCriteria:
+                return ["kind": "searchCriteria"]
             case .unsupported:
                 return ["kind": "unsupported"]
             }

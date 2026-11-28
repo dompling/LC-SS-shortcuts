@@ -121,6 +121,12 @@ struct GuestShortcutTests {
                   "title": { "key": "优先级" },
                   "isOptional": true,
                   "valueType": { "linkEnumeration": { "wrapper": { "identifier": "NotePriority" } } }
+                },
+                {
+                  "name": "criteria",
+                  "title": { "key": "搜索词" },
+                  "isOptional": true,
+                  "valueType": { "searchCriteria": { "wrapper": { "typeIdentifier": 0 } } }
                 }
               ]
             }
@@ -152,6 +158,10 @@ struct GuestShortcutTests {
         let retriesField = parsedAction.fields.first { $0.id == "retries" }!
         expect(retriesField.defaultValue == "3", "default int parsed from typeSpecificMetadata")
         expect(retriesField.isRequired == false, "non-optional field with defaultValue is not strictly required")
+
+        let criteriaField = parsedAction.fields.first { $0.id == "criteria" }!
+        expect(criteriaField.kind.isEditable == true, "searchCriteria is editable as text")
+        expect(criteriaField.runtimeType == .searchCriteria, "searchCriteria runtimeType")
 
         // Edge case: hidden apps must be excluded
         let hiddenInfo: [String: Any] = ["isHidden": true, "isLocked": false]

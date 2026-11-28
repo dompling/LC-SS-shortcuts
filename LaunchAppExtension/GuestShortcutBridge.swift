@@ -1,10 +1,14 @@
 import AppIntents
+import CoreTransferable
 import Foundation
 import UniformTypeIdentifiers
 
 @available(iOS 17.0, *)
-struct GuestActionResultEntity: TransientAppEntity {
+struct GuestActionResultEntity: AppEntity, Transferable {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "动作执行结果"
+    static let defaultQuery = GuestActionResultQuery()
+
+    let id: String
 
     @Property(title: "是否成功")
     var success: Bool
@@ -21,14 +25,6 @@ struct GuestActionResultEntity: TransientAppEntity {
     @Property(title: "请求标识")
     var requestID: String
 
-    init() {
-        self.success = false
-        self.text = ""
-        self.data = nil
-        self.errorMessage = nil
-        self.requestID = UUID().uuidString
-    }
-
     init(
         success: Bool,
         text: String,
@@ -36,7 +32,7 @@ struct GuestActionResultEntity: TransientAppEntity {
         errorMessage: String?,
         requestID: String
     ) {
-        self.init()
+        self.id = requestID
         self.success = success
         self.text = text
         self.data = data
@@ -44,13 +40,112 @@ struct GuestActionResultEntity: TransientAppEntity {
         self.requestID = requestID
     }
 
+    var summaryLine: String {
+        let prefix = success ? "✅" : "❌"
+        let body = text.isEmpty ? (errorMessage ?? (success ? "执行成功" : "执行失败")) : text
+        return "\(prefix) \(body)"
+    }
+
     var displayRepresentation: DisplayRepresentation {
         let status = success ? "执行成功" : "执行失败"
-        let summary = text.isEmpty ? (errorMessage ?? status) : text
         return DisplayRepresentation(
-            title: "\(summary)",
+            title: "\(summaryLine)",
             subtitle: "\(status) · \(requestID)"
         )
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(exporting: \.summaryLine)
+    }
+}
+
+@available(iOS 17.0, *)
+struct GuestActionResultQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [GuestActionResultEntity] {
+        identifiers.compactMap { GuestActionResultStore.load(requestID: $0) }
+    }
+
+    func suggestedEntities() async throws -> [GuestActionResultEntity] {
+        []
+    }
+}
+
+@available(iOS 17.0, *)
+private enum GuestActionResultStore {
+    private static let lock = NSLock()
+    private static var memoryCache: [String: GuestActionResultEntity] = [:]
+
+    static func save(_ entity: GuestActionResultEntity) {
+        lock.lock()
+        if memoryCache.count >= 64 {
+            memoryCache.removeAll()
+        }
+        memoryCache[entity.id] = entity
+        lock.unlock()
+
+        guard let resultsDir = resultsDirectory() else { return }
+        try? FileManager.default.createDirectory(at: resultsDir, withIntermediateDirectories: true)
+        var record: [String: Any] = [
+            "requestID": entity.requestID,
+            "success": entity.success,
+            "text": entity.text
+        ]
+        if let errorMessage = entity.errorMessage {
+            record["errorMessage"] = errorMessage
+        }
+        if let rawData = entity.data?.data,
+           let jsonString = String(data: rawData, encoding: .utf8) {
+            record["dataJSON"] = jsonString
+        }
+        if let serialized = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) {
+            let fileURL = resultsDir.appendingPathComponent("\(entity.requestID).json")
+            try? serialized.write(to: fileURL, options: [.atomic])
+        }
+    }
+
+    static func load(requestID: String) -> GuestActionResultEntity? {
+        lock.lock()
+        let cached = memoryCache[requestID]
+        lock.unlock()
+        if let cached {
+            return cached
+        }
+
+        guard let resultsDir = resultsDirectory() else { return nil }
+        let fileURL = resultsDir.appendingPathComponent("\(requestID).json")
+        guard let raw = try? Data(contentsOf: fileURL),
+              let dict = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else {
+            return nil
+        }
+
+        let success = (dict["success"] as? Bool) ?? false
+        let text = (dict["text"] as? String) ?? ""
+        let errorMessage = dict["errorMessage"] as? String
+        let dataFile: IntentFile?
+        if let dataJSON = dict["dataJSON"] as? String, let bytes = dataJSON.data(using: .utf8) {
+            dataFile = IntentFile(data: bytes, filename: "动作结果.json", type: .json)
+        } else {
+            dataFile = nil
+        }
+        let entity = GuestActionResultEntity(
+            success: success,
+            text: text,
+            data: dataFile,
+            errorMessage: errorMessage,
+            requestID: requestID
+        )
+        lock.lock()
+        memoryCache[requestID] = entity
+        lock.unlock()
+        return entity
+    }
+
+    static func resultsDirectory() -> URL? {
+        guard let appGroupID = LCSharedUtils.appGroupID(),
+              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) else {
+            return nil
+        }
+        return container.appendingPathComponent("LiveContainer/ShortcutBridge/results", isDirectory: true)
     }
 }
 
@@ -61,6 +156,23 @@ enum GuestShortcutBridge {
     private static let pollIntervalNanoseconds: UInt64 = 150_000_000
 
     static func execute(
+        app: GuestShortcutCatalog.App,
+        action: GuestShortcutCatalog.Action,
+        parameters: [String: Any],
+        launchAppIfNeeded: Bool
+    ) async throws -> GuestActionResultEntity {
+        let result = try await executeInternal(
+            app: app,
+            action: action,
+            parameters: parameters,
+            launchAppIfNeeded: launchAppIfNeeded
+        )
+        // Reason: Persist result so Shortcuts' immediate EntityQuery lookup renders human-readable summary instead of raw UUID.
+        GuestActionResultStore.save(result)
+        return result
+    }
+
+    private static func executeInternal(
         app: GuestShortcutCatalog.App,
         action: GuestShortcutCatalog.Action,
         parameters: [String: Any],
@@ -85,11 +197,14 @@ enum GuestShortcutBridge {
         let bridgeRoot = groupContainer.appendingPathComponent("LiveContainer/ShortcutBridge", isDirectory: true)
         let requestsDir = bridgeRoot.appendingPathComponent("requests", isDirectory: true)
         let responsesDir = bridgeRoot.appendingPathComponent("responses", isDirectory: true)
+        let resultsDir = bridgeRoot.appendingPathComponent("results", isDirectory: true)
         try FileManager.default.createDirectory(at: requestsDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: responsesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: resultsDir, withIntermediateDirectories: true)
 
         cleanupExpiredFiles(in: requestsDir)
         cleanupExpiredFiles(in: responsesDir)
+        cleanupExpiredFiles(in: resultsDir)
 
         let requestURL = requestsDir.appendingPathComponent("\(requestID).json")
         let responseURL = responsesDir.appendingPathComponent("\(requestID).json")
@@ -138,7 +253,7 @@ enum GuestShortcutBridge {
             )
             return GuestActionResultEntity(
                 success: true,
-                text: "已写入动作桥接请求（未自动启动应用）。",
+                text: "已写入「\(app.name) · \(action.name)」桥接请求（未自动启动应用）。",
                 data: queuedFile,
                 errorMessage: nil,
                 requestID: requestID
@@ -162,7 +277,7 @@ enum GuestShortcutBridge {
             return finalResponse
         }
 
-        let timeoutError = "等待「\(app.name)」返回执行结果超时（\(Int(maxResponseWaitSeconds)) 秒）。请确认应用未禁用 TweakLoader 且支持所选动作。"
+        let timeoutError = "等待「\(app.name)」返回「\(action.name)」结果超时（\(Int(maxResponseWaitSeconds)) 秒）。请检查该应用是否禁用了 TweakLoader。"
         let diagnosticData = try GuestShortcutArguments.file(
             [
                 "requestId": requestID,
