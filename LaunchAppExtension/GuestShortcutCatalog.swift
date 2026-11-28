@@ -1,23 +1,99 @@
 import Foundation
 
 struct GuestShortcutCatalog {
+    static let builtinTestAppID = "builtin:LiveContainer"
+    static let builtinTestActionID = "builtin:LiveContainer//TestActionParameters"
+    static let sideStoreAppID = "builtin:SideStore"
+
     struct App {
         let id: String
         let name: String
+        let bundleIdentifier: String
+        let bundleFolderName: String
         let actions: [Action]
     }
 
     struct Action {
         let id: String
         let name: String
+        let bundlePath: String
+        let intentIdentifier: String
+        let mangledTypeName: String?
+        let openAppWhenRun: Bool
         let fields: [GuestShortcutField]
 
         var parameterGuide: String {
             guard !fields.isEmpty else { return "无参数" }
-            return fields.map(\.label).joined(separator: "、")
+            return fields.map { field in
+                field.isRequired ? "\(field.label)*" : field.label
+            }.joined(separator: "、")
         }
     }
 
+    /// Built-in end-to-end verification app and action so users can test Track A/B/C without extra guest setup.
+    static func builtinTestApp() -> App {
+        let fields: [GuestShortcutField] = [
+            GuestShortcutField(
+                id: "message",
+                label: "内容",
+                kind: .text,
+                isOptional: false,
+                defaultValue: nil,
+                runtimeType: .primitive(0)
+            ),
+            GuestShortcutField(
+                id: "count",
+                label: "次数",
+                kind: .integer,
+                isOptional: true,
+                defaultValue: "1",
+                runtimeType: .primitive(2)
+            ),
+            GuestShortcutField(
+                id: "mode",
+                label: "模式",
+                kind: .choice([
+                    .init(id: "fast", label: "快速"),
+                    .init(id: "strict", label: "精确")
+                ]),
+                isOptional: true,
+                defaultValue: "fast",
+                runtimeType: .enumeration("TestExecutionMode")
+            ),
+            GuestShortcutField(
+                id: "enabled",
+                label: "启用开关",
+                kind: .boolean,
+                isOptional: true,
+                defaultValue: "true",
+                runtimeType: .primitive(1)
+            ),
+            GuestShortcutField(
+                id: "endpoint",
+                label: "回调网址",
+                kind: .url,
+                isOptional: true,
+                defaultValue: nil,
+                runtimeType: .primitive(11)
+            )
+        ]
+        let action = Action(
+            id: builtinTestActionID,
+            name: "测试动态参数",
+            bundlePath: "",
+            intentIdentifier: "TestActionParameters",
+            mangledTypeName: nil,
+            openAppWhenRun: false,
+            fields: fields
+        )
+        return App(
+            id: builtinTestAppID,
+            name: "LiveContainer（内置测试）",
+            bundleIdentifier: "com.kdt.livecontainer.builtin-test",
+            bundleFolderName: "LiveContainer",
+            actions: [action]
+        )
+    }
 
     static func app(at url: URL, id: String) -> App? {
         let metadataDirectory = "Metadata.appintents"
@@ -28,9 +104,13 @@ struct GuestShortcutCatalog {
             return nil
         }
 
-        let name = info["CFBundleDisplayName"] as? String
-            ?? info["CFBundleName"] as? String
-            ?? url.deletingPathExtension().lastPathComponent
+        let fallbackName = url.deletingPathExtension().lastPathComponent
+        let name = (info["CFBundleDisplayName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (info["CFBundleName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? fallbackName
+        let mainBundleID = (info["CFBundleIdentifier"] as? String) ?? fallbackName
+        let bundleFolderName = id == sideStoreAppID ? "builtinSideStore" : url.lastPathComponent
+
         let locations = [("", url)]
             + bundleDirectories(in: url.appendingPathComponent("PlugIns"), extension: "appex").map {
                 ("PlugIns/\($0.lastPathComponent)", $0)
@@ -47,23 +127,56 @@ struct GuestShortcutCatalog {
                   let data = try? Data(contentsOf: file),
                   let metadata = try? JSONDecoder().decode(Metadata.self, from: data) else { continue }
 
+            let subInfo = path.isEmpty ? info : propertyList(at: bundleURL.appendingPathComponent("Info.plist"))
+            let targetBundleID = (subInfo["CFBundleIdentifier"] as? String) ?? mainBundleID
+            let resources = Bundle(url: bundleURL)
+
+            func localize(_ title: Title?, fallback: String) -> String {
+                guard let key = title?.key, !key.isEmpty else { return fallback }
+                return resources?.localizedString(forKey: key, value: key, table: title?.table) ?? key
+            }
+
             for (key, definition) in metadata.actions where definition.isDiscoverable != false {
-                let resources = Bundle(url: bundleURL)
-                func label(_ title: Title?, fallback: String) -> String {
-                    guard let key = title?.key else { return fallback }
-                    return resources?.localizedString(forKey: key, value: key, table: title?.table) ?? key
+                let fields = (definition.parameters ?? []).map {
+                    $0.field(using: metadata.enums ?? [], label: localize)
                 }
-                let fields = (definition.parameters ?? []).map { $0.field(using: metadata.enums ?? [], label: label) }
+                func nonEmpty(_ text: String?) -> String? {
+                    guard let text, !text.isEmpty else { return nil }
+                    return text
+                }
+                let resolvedMangled = nonEmpty(definition.mangledTypeNameV2)
+                    ?? nonEmpty(definition.mangledTypeName)
+                    ?? nonEmpty(definition.mangledTypeNameByBundleIdentifierV2?[targetBundleID])
+                    ?? nonEmpty(definition.mangledTypeNameByBundleIdentifierV2?[mainBundleID])
+                    ?? nonEmpty(definition.mangledTypeNameByBundleIdentifier?[targetBundleID])
+                    ?? nonEmpty(definition.mangledTypeNameByBundleIdentifier?[mainBundleID])
+                    ?? definition.mangledTypeNameByBundleIdentifierV2?.keys.sorted().compactMap {
+                        nonEmpty(definition.mangledTypeNameByBundleIdentifierV2?[$0])
+                    }.first
+                    ?? definition.mangledTypeNameByBundleIdentifier?.keys.sorted().compactMap {
+                        nonEmpty(definition.mangledTypeNameByBundleIdentifier?[$0])
+                    }.first
+
                 actions.append(Action(
                     id: "\(id)/\(path)/\(key)",
-                    name: label(definition.title, fallback: key),
+                    name: localize(definition.title, fallback: key),
+                    bundlePath: path,
+                    intentIdentifier: key,
+                    mangledTypeName: resolvedMangled,
+                    openAppWhenRun: definition.openAppWhenRun ?? false,
                     fields: fields
                 ))
             }
         }
 
         guard !actions.isEmpty else { return nil }
-        return App(id: id, name: name, actions: actions.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+        return App(
+            id: id,
+            name: name,
+            bundleIdentifier: mainBundleID,
+            bundleFolderName: bundleFolderName,
+            actions: actions.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        )
     }
 
     static func bundleDirectories(in root: URL, extension suffix: String) -> [URL] {
@@ -94,6 +207,11 @@ struct GuestShortcutCatalog {
     private struct Definition: Decodable {
         let title: Title?
         let isDiscoverable: Bool?
+        let openAppWhenRun: Bool?
+        let mangledTypeName: String?
+        let mangledTypeNameV2: String?
+        let mangledTypeNameByBundleIdentifier: [String: String]?
+        let mangledTypeNameByBundleIdentifierV2: [String: String]?
         let parameters: [Parameter]?
     }
 
@@ -105,31 +223,74 @@ struct GuestShortcutCatalog {
     private struct Parameter: Decodable {
         let name: String
         let title: Title?
+        let isOptional: Bool?
         let valueType: ValueType?
-
         let dynamicOptionsSupport: Int?
-        func field(using enums: [Enumeration], label: (Title?, String) -> String) -> GuestShortcutField {
-            GuestShortcutField(id: name, label: label(title, name), kind: inputKind(using: enums, label: label))
+        private var typeSpecificMetadata: ParameterMetadata?
+
+        private enum CodingKeys: String, CodingKey {
+            case name, title, isOptional, valueType, dynamicOptionsSupport, typeSpecificMetadata
         }
 
-        private func inputKind(using enums: [Enumeration], label: (Title?, String) -> String) -> GuestShortcutField.Kind {
+        init(from decoder: Decoder) throws {
+            let keys = try decoder.container(keyedBy: CodingKeys.self)
+            name = try keys.decode(String.self, forKey: .name)
+            title = try? keys.decode(Title.self, forKey: .title)
+            isOptional = try? keys.decode(Bool.self, forKey: .isOptional)
+            valueType = try? keys.decode(ValueType.self, forKey: .valueType)
+            dynamicOptionsSupport = try? keys.decode(Int.self, forKey: .dynamicOptionsSupport)
+            typeSpecificMetadata = try? keys.decode(ParameterMetadata.self, forKey: .typeSpecificMetadata)
+        }
+
+        func field(using enums: [Enumeration], label: (Title?, String) -> String) -> GuestShortcutField {
+            let (kind, runtimeType) = resolveKind(using: enums, label: label)
+            let rawDefault = typeSpecificMetadata?.defaultValue?.stringValue
+            let normalizedDefault: String?
+            if case .boolean = kind, let rawDefault {
+                normalizedDefault = ["0": "false", "1": "true", "false": "false", "true": "true"][rawDefault.lowercased()]
+            } else {
+                normalizedDefault = rawDefault
+            }
+            return GuestShortcutField(
+                id: name,
+                label: label(title, name),
+                kind: kind,
+                isOptional: isOptional ?? false,
+                defaultValue: normalizedDefault,
+                runtimeType: runtimeType
+            )
+        }
+
+        private func resolveKind(
+            using enums: [Enumeration],
+            label: (Title?, String) -> String
+        ) -> (GuestShortcutField.Kind, GuestShortcutField.RuntimeValueSpec) {
             if (dynamicOptionsSupport ?? 0) > 0 || valueType?.entity != nil {
-                return .unavailable("需要应用提供候选项")
+                return (.unavailable("需要应用在运行时提供动态候选项"), .unsupported)
             }
-            if let id = valueType?.linkEnumeration?.wrapper.identifier {
-                let choices = enums.first { $0.identifier == id }?.cases.compactMap { item -> GuestShortcutField.Choice? in
+            if let enumID = valueType?.linkEnumeration?.wrapper.identifier {
+                let choices = enums.first { $0.identifier == enumID }?.cases.compactMap { item -> GuestShortcutField.Choice? in
                     guard !item.identifier.isEmpty else { return nil }
-                    return .init(id: item.identifier, label: label(item.displayRepresentation?.title, item.identifier))
+                    return .init(
+                        id: item.identifier,
+                        label: label(item.displayRepresentation?.title, item.identifier)
+                    )
                 } ?? []
-                return choices.isEmpty ? .unavailable("未声明枚举选项") : .choice(choices)
+                if choices.isEmpty {
+                    return (.unavailable("未声明枚举候选项"), .unsupported)
+                }
+                return (.choice(choices), .enumeration(enumID))
             }
-            switch valueType?.primitive?.wrapper.typeIdentifier {
-            case 0: return .text
-            case 1: return .boolean
-            case 2: return .integer
-            case 7: return .decimal
-            case 11: return .url
-            default: return .unavailable("此类型需要应用支持")
+            guard let typeID = valueType?.primitive?.wrapper.typeIdentifier else {
+                return (.unavailable("此参数类型需要应用内交互支持"), .unsupported)
+            }
+            switch typeID {
+            case 0: return (.text, .primitive(0))
+            case 1: return (.boolean, .primitive(1))
+            case 2: return (.integer, .primitive(2))
+            case 7: return (.decimal, .primitive(7))
+            case 11: return (.url, .primitive(11))
+            default: return (.unavailable("此参数类型需要应用内交互支持"), .unsupported)
             }
         }
     }
@@ -141,7 +302,6 @@ struct GuestShortcutCatalog {
 
         struct Primitive: Decodable {
             let wrapper: TypeInfo
-
             struct TypeInfo: Decodable {
                 let typeIdentifier: Int?
             }
@@ -151,7 +311,6 @@ struct GuestShortcutCatalog {
 
         struct EnumReference: Decodable {
             let wrapper: Reference
-
             struct Reference: Decodable {
                 let identifier: String?
             }
@@ -172,12 +331,64 @@ struct GuestShortcutCatalog {
         }
     }
 
+    private struct ParameterMetadata: Decodable {
+        var defaultValue: Scalar?
+
+        init(from decoder: Decoder) throws {
+            var entries = try decoder.unkeyedContainer()
+            // Reason: AppIntents serializes typeSpecificMetadata as an alternating [key, value, ...] array.
+            while !entries.isAtEnd {
+                let key = try? String(from: entries.superDecoder())
+                guard !entries.isAtEnd else { break }
+                let valueDecoder = try entries.superDecoder()
+                if key == "LNValueTypeSpecificMetadataKeyDefaultValue" {
+                    defaultValue = try? Scalar(from: valueDecoder)
+                }
+            }
+        }
+    }
+
+    private struct Scalar: Decodable {
+        let int: Wrapped<Int>?
+        let double: Wrapped<Double>?
+        let bool: Wrapped<Bool>?
+        let string: Wrapped<String>?
+
+        var stringValue: String? {
+            if let string { return string.wrapper }
+            if let bool { return bool.wrapper ? "true" : "false" }
+            if let int { return String(int.wrapper) }
+            if let double { return String(double.wrapper) }
+            return nil
+        }
+
+        struct Wrapped<Value: Decodable>: Decodable {
+            let wrapper: Value
+        }
+    }
 }
 
 struct GuestShortcutField {
-    struct Choice {
+    struct Choice: Equatable {
         let id: String
         let label: String
+    }
+
+    enum RuntimeValueSpec: Equatable {
+        case primitive(Int)
+        case enumeration(String)
+        case unsupported
+
+        var bridgeDescriptor: [String: Any] {
+            switch self {
+            case .primitive(let typeID):
+                return ["kind": "primitive", "typeIdentifier": typeID]
+            case .enumeration(let identifier):
+                return ["kind": "enumeration", "enumerationIdentifier": identifier]
+            case .unsupported:
+                return ["kind": "unsupported"]
+            }
+        }
     }
 
     enum Kind {
@@ -194,9 +405,32 @@ struct GuestShortcutField {
             case .unavailable(let detail): return detail
             }
         }
+
+        var choices: [Choice] {
+            switch self {
+            case .boolean:
+                return [Choice(id: "true", label: "是"), Choice(id: "false", label: "否")]
+            case .choice(let list):
+                return list
+            default:
+                return []
+            }
+        }
+
+        var isEditable: Bool {
+            if case .unavailable = self { return false }
+            return true
+        }
     }
 
     let id: String
     let label: String
     let kind: Kind
+    let isOptional: Bool
+    let defaultValue: String?
+    let runtimeType: RuntimeValueSpec
+
+    var isRequired: Bool {
+        !isOptional && defaultValue == nil
+    }
 }

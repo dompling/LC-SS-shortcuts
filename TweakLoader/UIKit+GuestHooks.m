@@ -4,6 +4,7 @@
 #import "../LiveContainer/utils.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 #import "Localization.h"
+#import "ShortcutBridge.h"
 
 UIInterfaceOrientation LCOrientationLock = UIInterfaceOrientationUnknown;
 NSMutableArray<NSString*>* LCSupportedUrlSchemes = nil;
@@ -417,6 +418,10 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         return LCControlAppURLHandlingPassThrough;
     }
 
+    if (LCShortcutBridgeHandleURL(url)) {
+        return LCControlAppURLHandlingStop;
+    }
+
     // pass through sidestore urls
     if(NSUserDefaults.isSideStore && ![url.scheme isEqualToString:@"livecontainer"]) {
         return LCControlAppURLHandlingPassThrough;
@@ -469,6 +474,10 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         if (([bundleName isEqualToString:NSBundle.mainBundle.bundlePath.lastPathComponent] && [containerId isEqualToString:containerFolderName]) ||
             (NSUserDefaults.isSideStore && [bundleName isEqualToString:@"builtinSideStore"])) {
             if(openUrl) {
+                NSURL *candidateURL = [NSURL URLWithString:openUrl];
+                if (LCShortcutBridgeHandleURL(candidateURL)) {
+                    return LCControlAppURLHandlingStop;
+                }
                 if([openUrl hasPrefix:@"file:"]) {
                     resolveLaunchExtensionFileBookmark();
                     *modifiedURLStr = openUrl;
@@ -499,6 +508,9 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     if([urlHost isEqualToString:@"open-url"]) {
         NSString *decodedUrl = LCDecodedURLStringFromControlURL(url);
         if(!decodedUrl) {
+            return LCControlAppURLHandlingStop;
+        }
+        if (LCShortcutBridgeHandleURL([NSURL URLWithString:decodedUrl])) {
             return LCControlAppURLHandlingStop;
         }
         // it's a Universal link, let's call -[UIActivityContinuationManager handleActivityContinuation:isSuspended:]
@@ -561,6 +573,11 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     do {
         if(!decodedUrlStr) break;
         NSURL* decodedUrl = [NSURL URLWithString:decodedUrlStr];
+        if (LCShortcutBridgeHandleURL(decodedUrl)) {
+            context.payload = nil;
+            context.actions = nil;
+            break;
+        }
         if(decodedUrl.isFileURL) {
             resolveLaunchExtensionFileBookmark();
         }

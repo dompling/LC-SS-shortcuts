@@ -1,0 +1,228 @@
+import AppIntents
+import Foundation
+
+@main
+struct GuestShortcutTests {
+    static var passed = 0
+    static var failed = 0
+
+    static func expect(_ condition: @autoclosure () -> Bool, _ label: String, file: String = #fileID, line: Int = #line) {
+        if condition() {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(file):\(line)] \(label)\n", stderr)
+        }
+    }
+
+    static func expectThrows(_ block: @autoclosure () throws -> Any, containing substring: String, _ label: String) {
+        do {
+            _ = try block()
+            failed += 1
+            fputs("FAIL (expected throw) \(label)\n", stderr)
+        } catch {
+            let message = error.localizedDescription
+            if message.contains(substring) {
+                passed += 1
+            } else {
+                failed += 1
+                fputs("FAIL (wrong message '\(message)', expected '\(substring)') \(label)\n", stderr)
+            }
+        }
+    }
+
+    static func main() throws {
+        try testBuiltinCatalogAndBooleanChoices()
+        try testMetadataExtractionFromTempAppBundle()
+        try testCoercionExpectedAndEdgeCases()
+        try testCoercionAndRequiredFailureCases()
+
+        print("GuestShortcutTests summary: \(passed) passed, \(failed) failed.")
+        if failed > 0 {
+            Foundation.exit(1)
+        }
+    }
+
+    // MARK: - 1. Built-in Catalog & Boolean Choice Dropdown
+
+    static func testBuiltinCatalogAndBooleanChoices() throws {
+        let builtin = GuestShortcutCatalog.builtinTestApp()
+        expect(builtin.id == "builtin:LiveContainer", "builtin app id")
+        expect(builtin.actions.count == 1, "builtin action count")
+
+        let action = builtin.actions[0]
+        expect(action.id == GuestShortcutCatalog.builtinTestActionID, "builtin action id")
+        expect(action.fields.count == 5, "builtin fields count")
+
+        let messageField = action.fields.first { $0.id == "message" }!
+        expect(messageField.isRequired == true, "message is required")
+
+        let countField = action.fields.first { $0.id == "count" }!
+        expect(countField.isRequired == false, "count has default and is optional")
+        expect(countField.defaultValue == "1", "count default value")
+
+        let enabledField = action.fields.first { $0.id == "enabled" }!
+        expect(enabledField.kind.choices == [
+            .init(id: "true", label: "是"),
+            .init(id: "false", label: "否")
+        ], "boolean field exposes Chinese dropdown choices")
+    }
+
+    // MARK: - 2. Metadata Extraction (Expected + Hidden App Edge Case)
+
+    static func testMetadataExtractionFromTempAppBundle() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("LCShortcutTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let appURL = tempRoot.appendingPathComponent("Demo.app", isDirectory: true)
+        let metadataDir = appURL.appendingPathComponent("Metadata.appintents", isDirectory: true)
+        try fm.createDirectory(at: metadataDir, withIntermediateDirectories: true)
+
+        let infoPlist: [String: Any] = [
+            "CFBundleDisplayName": "演示应用",
+            "CFBundleIdentifier": "com.example.demo"
+        ]
+        let infoData = try PropertyListSerialization.data(fromPropertyList: infoPlist, format: .xml, options: 0)
+        try infoData.write(to: appURL.appendingPathComponent("Info.plist"))
+
+        let lcInfo: [String: Any] = ["isHidden": false, "isLocked": false]
+        let lcInfoData = try PropertyListSerialization.data(fromPropertyList: lcInfo, format: .xml, options: 0)
+        try lcInfoData.write(to: appURL.appendingPathComponent("LCAppInfo.plist"))
+
+        let actionsJSON = """
+        {
+          "actions": {
+            "SendNoteIntent": {
+              "title": { "key": "发送笔记" },
+              "isDiscoverable": true,
+              "openAppWhenRun": true,
+              "mangledTypeName": "",
+              "mangledTypeNameV2": "4Demo14SendNoteIntentV",
+              "parameters": [
+                {
+                  "name": "body",
+                  "title": { "key": "正文" },
+                  "isOptional": false,
+                  "valueType": { "primitive": { "wrapper": { "typeIdentifier": 0 } } }
+                },
+                {
+                  "name": "retries",
+                  "title": { "key": "重试次数" },
+                  "isOptional": false,
+                  "valueType": { "primitive": { "wrapper": { "typeIdentifier": 2 } } },
+                  "typeSpecificMetadata": [
+                    "LNValueTypeSpecificMetadataKeyDefaultValue",
+                    { "int": { "wrapper": 3 } }
+                  ]
+                },
+                {
+                  "name": "priority",
+                  "title": { "key": "优先级" },
+                  "isOptional": true,
+                  "valueType": { "linkEnumeration": { "wrapper": { "identifier": "NotePriority" } } }
+                }
+              ]
+            }
+          },
+          "enums": [
+            {
+              "identifier": "NotePriority",
+              "cases": [
+                { "identifier": "low", "displayRepresentation": { "title": { "key": "低" } } },
+                { "identifier": "high", "displayRepresentation": { "title": { "key": "高" } } }
+              ]
+            }
+          ]
+        }
+        """
+        try Data(actionsJSON.utf8).write(to: metadataDir.appendingPathComponent("extract.actionsdata"))
+
+        let parsedApp = GuestShortcutCatalog.app(at: appURL, id: "shared:Demo.app")
+        expect(parsedApp != nil, "parsed Demo.app")
+        expect(parsedApp?.name == "演示应用", "localized display name")
+        expect(parsedApp?.bundleIdentifier == "com.example.demo", "bundleIdentifier")
+        expect(parsedApp?.bundleFolderName == "Demo.app", "bundleFolderName")
+
+        let parsedAction = parsedApp!.actions[0]
+        expect(parsedAction.intentIdentifier == "SendNoteIntent", "intentIdentifier")
+        expect(parsedAction.mangledTypeName == "4Demo14SendNoteIntentV", "resolved mangledTypeName")
+        expect(parsedAction.openAppWhenRun == true, "openAppWhenRun parsed")
+
+        let retriesField = parsedAction.fields.first { $0.id == "retries" }!
+        expect(retriesField.defaultValue == "3", "default int parsed from typeSpecificMetadata")
+        expect(retriesField.isRequired == false, "non-optional field with defaultValue is not strictly required")
+
+        // Edge case: hidden apps must be excluded
+        let hiddenInfo: [String: Any] = ["isHidden": true, "isLocked": false]
+        let hiddenData = try PropertyListSerialization.data(fromPropertyList: hiddenInfo, format: .xml, options: 0)
+        try hiddenData.write(to: appURL.appendingPathComponent("LCAppInfo.plist"))
+        expect(GuestShortcutCatalog.app(at: appURL, id: "shared:Demo.app") == nil, "hidden app skipped")
+    }
+
+    // MARK: - 3. Coercion, BOM/Null Edge Cases, and Defaults
+
+    static func testCoercionExpectedAndEdgeCases() throws {
+        let fields = GuestShortcutCatalog.builtinTestApp().actions[0].fields
+
+        // UTF-8 BOM + stringified numbers + Chinese boolean + localized enum label + NSNull
+        let bomJSON = "\u{FEFF}  {\n  \"message\": \"早安\",\n  \"count\": \"5\",\n  \"mode\": \"精确\",\n  \"enabled\": \"否\",\n  \"endpoint\": null\n}  "
+        let values = try GuestShortcutArguments.readData(Data(bomJSON.utf8), fields: fields)
+
+        expect(values["message"] as? String == "早安", "message coerced")
+        expect(values["count"] as? Int == 5, "string integer coerced to Int")
+        expect(values["mode"] as? String == "strict", "Chinese enum label mapped to enum id")
+        expect(values["enabled"] as? Bool == false, "Chinese boolean '否' mapped to false")
+        expect(values["endpoint"] == nil, "NSNull ignored")
+
+        // Apply defaults when optional fields omitted
+        let minimal = try GuestShortcutArguments.finalize(["message": "测试"], fields: fields, checkRequired: true)
+        expect(minimal["count"] as? Int == 1, "default count filled")
+        expect(minimal["mode"] as? String == "fast", "default mode filled")
+        expect(minimal["enabled"] as? Bool == true, "default enabled filled")
+    }
+
+    // MARK: - 4. Failure & Error Cases
+
+    static func testCoercionAndRequiredFailureCases() throws {
+        let fields = GuestShortcutCatalog.builtinTestApp().actions[0].fields
+        let urlField = fields.first { $0.id == "endpoint" }!
+        let intField = fields.first { $0.id == "count" }!
+        let modeField = fields.first { $0.id == "mode" }!
+
+        // Relative URL without scheme must fail
+        expectThrows(
+            try GuestShortcutArguments.coerce("not_a_valid_url", for: urlField),
+            containing: "协议头",
+            "reject schemeless relative URL"
+        )
+
+        // CFBoolean must not pass as integer
+        expectThrows(
+            try GuestShortcutArguments.coerce(NSNumber(value: true), for: intField),
+            containing: "需要整数",
+            "reject CFBoolean for integer field"
+        )
+
+        // Invalid enum choice must fail with candidate hints
+        expectThrows(
+            try GuestShortcutArguments.coerce("unknown_mode", for: modeField),
+            containing: "可选值",
+            "reject invalid enum choice"
+        )
+
+        // Unknown dictionary key must fail
+        expectThrows(
+            try GuestShortcutArguments.readData(Data("{\"bogus\": 1}".utf8), fields: fields),
+            containing: "没有这个参数：bogus",
+            "reject unknown parameter key"
+        )
+
+        // Missing required parameter must fail
+        expectThrows(
+            try GuestShortcutArguments.finalize([:], fields: fields, checkRequired: true),
+            containing: "缺少必填参数",
+            "reject missing required parameter"
+        )
+    }
+}
