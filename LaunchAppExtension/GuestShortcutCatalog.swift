@@ -291,8 +291,34 @@ struct GuestShortcutCatalog {
             using enums: [Enumeration],
             label: (Title?, String) -> String
         ) -> (GuestShortcutField.Kind, GuestShortcutField.RuntimeValueSpec) {
-            if (dynamicOptionsSupport ?? 0) > 0 || valueType?.entity != nil {
-                return (.unavailable("选项需由应用提供，暂不能在这里填写"), .unsupported)
+            Self.resolveKind(
+                valueType: valueType,
+                dynamicOptionsSupport: dynamicOptionsSupport ?? 0,
+                using: enums,
+                label: label
+            )
+        }
+
+        private static func resolveKind(
+            valueType: ValueType?,
+            dynamicOptionsSupport: Int,
+            using enums: [Enumeration],
+            label: (Title?, String) -> String
+        ) -> (GuestShortcutField.Kind, GuestShortcutField.RuntimeValueSpec) {
+            if let entityType = valueType?.entity?.wrapper.typeName, !entityType.isEmpty {
+                return (.entity(typeName: entityType), .entity(typeName: entityType))
+            }
+            if let member = valueType?.array?.wrapper.memberValueType {
+                let (memberKind, memberSpec) = resolveKind(
+                    valueType: member,
+                    dynamicOptionsSupport: 0,
+                    using: enums,
+                    label: label
+                )
+                guard memberKind.isEditable else {
+                    return (.unavailable("列表中的项目需要在应用内填写，暂不能在这里传入"), .unsupported)
+                }
+                return (.array(member: memberKind), .array(element: memberSpec))
             }
             if let enumID = valueType?.linkEnumeration?.wrapper.identifier {
                 let choices = enums.first { $0.identifier == enumID }?.cases.compactMap { item -> GuestShortcutField.Choice? in
@@ -302,13 +328,22 @@ struct GuestShortcutCatalog {
                         label: label(item.displayRepresentation?.title, item.identifier)
                     )
                 } ?? []
-                if choices.isEmpty {
-                    return (.unavailable("应用未提供可选项目，暂不能在这里填写"), .unsupported)
+                if !choices.isEmpty {
+                    return (.choice(choices), .enumeration(enumID))
                 }
-                return (.choice(choices), .enumeration(enumID))
+                if dynamicOptionsSupport > 0 {
+                    return (.unavailable("选项需由应用提供，暂不能在这里填写"), .unsupported)
+                }
+                return (.unavailable("应用未提供可选项目，暂不能在这里填写"), .unsupported)
             }
             if valueType?.searchCriteria?.wrapper.typeIdentifier == 0 {
                 return (.text, .searchCriteria)
+            }
+            if let intentsID = valueType?.intents?.wrapper.typeIdentifier {
+                if intentsID == 12 {
+                    return (.file, .file)
+                }
+                return (.unavailable("需要在应用内选择文件或项目，暂不能在这里传入"), .unsupported)
             }
             guard let typeID = valueType?.primitive?.wrapper.typeIdentifier else {
                 return (.unavailable("需要在应用内填写，暂不能在这里传入"), .unsupported)
@@ -318,17 +353,34 @@ struct GuestShortcutCatalog {
             case 1: return (.boolean, .primitive(1))
             case 2, 3, 4, 5, 6: return (.integer, .primitive(typeID))
             case 7: return (.decimal, .primitive(7))
+            case 8: return (.date, .primitive(8))
             case 11: return (.url, .primitive(11))
             default: return (.unavailable("需要在应用内填写，暂不能在这里传入"), .unsupported)
             }
         }
     }
 
-    private struct ValueType: Decodable {
+    private final class ValueType: Decodable {
         let primitive: Primitive?
         let searchCriteria: Primitive?
         let entity: Entity?
         let linkEnumeration: EnumReference?
+        let intents: Primitive?
+        let array: List?
+
+        private enum CodingKeys: String, CodingKey {
+            case primitive, searchCriteria, entity, linkEnumeration, intents, array
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            primitive = try? container.decode(Primitive.self, forKey: .primitive)
+            searchCriteria = try? container.decode(Primitive.self, forKey: .searchCriteria)
+            entity = try? container.decode(Entity.self, forKey: .entity)
+            linkEnumeration = try? container.decode(EnumReference.self, forKey: .linkEnumeration)
+            intents = try? container.decode(Primitive.self, forKey: .intents)
+            array = try? container.decode(List.self, forKey: .array)
+        }
 
         struct Primitive: Decodable {
             let wrapper: TypeInfo
@@ -337,12 +389,25 @@ struct GuestShortcutCatalog {
             }
         }
 
-        struct Entity: Decodable {}
+        struct Entity: Decodable {
+            let wrapper: Wrapper
+            struct Wrapper: Decodable {
+                let typeName: String?
+            }
+        }
 
         struct EnumReference: Decodable {
             let wrapper: Reference
             struct Reference: Decodable {
                 let identifier: String?
+            }
+        }
+
+        struct List: Decodable {
+            let wrapper: Wrapper
+            struct Wrapper: Decodable {
+                let memberValueType: ValueType?
+                let capabilities: Int?
             }
         }
     }
@@ -404,10 +469,13 @@ struct GuestShortcutField {
         let label: String
     }
 
-    enum RuntimeValueSpec: Equatable {
+    indirect enum RuntimeValueSpec: Equatable {
         case primitive(Int)
         case enumeration(String)
         case searchCriteria
+        case file
+        case array(element: RuntimeValueSpec)
+        case entity(typeName: String)
         case unsupported
 
         var bridgeDescriptor: [String: Any] {
@@ -418,14 +486,24 @@ struct GuestShortcutField {
                 return ["kind": "enumeration", "enumerationIdentifier": identifier]
             case .searchCriteria:
                 return ["kind": "searchCriteria"]
+            case .file:
+                return ["kind": "file"]
+            case .array(let element):
+                return ["kind": "array", "element": element.bridgeDescriptor]
+            case .entity(let typeName):
+                return ["kind": "entity", "typeName": typeName]
             case .unsupported:
                 return ["kind": "unsupported"]
             }
         }
     }
 
-    enum Kind {
-        case text, integer, decimal, boolean, url, choice([Choice]), unavailable(String)
+    indirect enum Kind {
+        case text, integer, decimal, boolean, url, date, file
+        case choice([Choice])
+        case array(member: Kind)
+        case entity(typeName: String)
+        case unavailable(String)
 
         var description: String {
             switch self {
@@ -434,7 +512,11 @@ struct GuestShortcutField {
             case .decimal: return "数字"
             case .boolean: return "是 / 否"
             case .url: return "网址"
+            case .date: return "日期时间"
+            case .file: return "文件（Base64）"
             case .choice: return "选项"
+            case .array(let member): return "列表（\(member.description)）"
+            case .entity: return "实体（编号或名称）"
             case .unavailable(let detail): return detail
             }
         }

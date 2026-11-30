@@ -12,35 +12,44 @@ enum GuestShortcutArguments {
     private static let truthyTokens: Set<String> = ["true", "1", "yes", "y", "on", "是", "开", "开启", "真"]
     private static let falsyTokens: Set<String> = ["false", "0", "no", "n", "off", "否", "关", "关闭", "假"]
 
-    /// Parse and validate raw JSON data (from Shortcuts Dictionary or JSON file) against declared action fields.
+    private static func strippingLeadingBOM(_ text: String) -> String {
+        var result = text
+        while result.hasPrefix("\u{FEFF}") {
+            result.removeFirst()
+        }
+        return result
+    }
+
+    /// Parse and validate JSON text against declared action fields.
     static func readData(_ rawData: Data?, fields: [GuestShortcutField]) throws -> [String: Any] {
         guard let rawData else { return [:] }
-        let trimmedText = String(data: rawData, encoding: .utf8)?
-            .replacingOccurrences(of: "\u{FEFF}", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let decodedText = String(data: rawData, encoding: .utf8) ?? ""
+        let trimmedText = strippingLeadingBOM(decodedText.trimmingCharacters(in: .whitespacesAndNewlines))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedText.isEmpty {
             return [:]
         }
         guard let normalizedData = trimmedText.data(using: .utf8),
               let parsed = try? JSONSerialization.jsonObject(with: normalizedData),
               let rawDict = parsed as? [String: Any] else {
-            throw ArgumentError(message: "已有参数需要一个 JSON 词典对象。")
+            throw ArgumentError(message: "参数需要一段 JSON 词典文本，例如 {\"键名\": 值}。")
         }
 
         var validated: [String: Any] = [:]
         for (key, rawValue) in rawDict {
             if rawValue is NSNull { continue }
             guard let field = fields.first(where: { $0.id == key }) else {
-                throw ArgumentError(message: "所选动作没有这个参数：\(key)")
+                throw ArgumentError(message: "所选快捷指令没有这个参数：\(key)")
             }
             validated[key] = try coerce(rawValue, for: field)
         }
         return validated
     }
 
-    @available(iOS 17.0, *)
-    static func read(_ input: IntentFile?, fields: [GuestShortcutField]) throws -> [String: Any] {
-        try readData(input?.data, fields: fields)
+    /// Read JSON text supplied by a Shortcuts text field or a magic variable.
+    static func readText(_ text: String?, fields: [GuestShortcutField]) throws -> [String: Any] {
+        guard let text else { return [:] }
+        return try readData(Data(text.utf8), fields: fields)
     }
 
     /// Combine parameter files in list order. The last value wins for duplicate keys.
@@ -50,7 +59,14 @@ enum GuestShortcutArguments {
         }
         var merged: [String: Any] = [:]
         for (index, data) in inputs.enumerated() {
-            guard let object = try? JSONSerialization.jsonObject(with: data),
+            guard var text = String(data: data, encoding: .utf8) else {
+                throw ArgumentError(message: "参数列表的第 \(index + 1) 项不是有效的文本，请选择前面「Guest App 参数」的结果。")
+            }
+            text = strippingLeadingBOM(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty,
+                  let normalized = text.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: normalized),
                   let dictionary = object as? [String: Any] else {
                 throw ArgumentError(message: "参数列表的第 \(index + 1) 项不是有效的 JSON 词典，请选择前面「Guest App 参数」的结果。")
             }
@@ -59,19 +75,73 @@ enum GuestShortcutArguments {
         return merged
     }
 
+    /// Combine text items produced by the Shortcuts list editor (one JSON dictionary per item).
+    static func mergeText(_ inputs: [String]) throws -> [String: Any] {
+        try mergeData(inputs.map { Data($0.utf8) })
+    }
+
+    /// Validate and combine the parameter list of one action. Each item must contain fields of that action only.
+    static func mergeForAction(_ inputs: [String]?, fields: [GuestShortcutField]) throws -> [String: Any] {
+        guard let inputs, !inputs.isEmpty else { return [:] }
+        var merged: [String: Any] = [:]
+        var origins: [String: Int] = [:]
+        let knownIDs = Set(fields.map { $0.id })
+        var labels: [String: String] = [:]
+        for field in fields {
+            labels[field.id] = field.label
+        }
+
+        for (index, input) in inputs.enumerated() {
+            let rowNumber = index + 1
+            let text = strippingLeadingBOM(input.trimmingCharacters(in: .whitespacesAndNewlines))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else {
+                throw ArgumentError(message: "参数列表的第 \(rowNumber) 项是空的，请选择前面「Guest App 参数」的结果，或删除这一项。")
+            }
+            guard let data = text.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data),
+                  let dictionary = object as? [String: Any] else {
+                throw ArgumentError(message: "参数列表的第 \(rowNumber) 项不是有效的 JSON 词典文本，请选择前面「Guest App 参数」的结果。")
+            }
+            for key in dictionary.keys where !(dictionary[key] is NSNull) {
+                guard knownIDs.contains(key) else {
+                    throw ArgumentError(message: "参数列表的第 \(rowNumber) 项包含不属于当前快捷指令的参数：\(key)。请检查是否选错了应用或快捷指令。")
+                }
+            }
+            let row: [String: Any]
+            do {
+                row = try readData(data, fields: fields)
+            } catch let error as ArgumentError {
+                throw ArgumentError(message: "参数列表的第 \(rowNumber) 项：\(error.message)")
+            }
+            for key in row.keys {
+                if let previous = origins[key] {
+                    throw ArgumentError(message: "参数列表的第 \(rowNumber) 项与第 \(previous + 1) 项都设置了「\(labels[key] ?? key)」，同一个参数只放一项。")
+                }
+                origins[key] = index
+            }
+            merged.merge(row) { _, latest in latest }
+        }
+        return merged
+    }
+
     /// Coerce values coming from Shortcuts Dictionary, Magic Variables, or choice dropdowns into canonical JSON types.
     static func coerce(_ raw: Any, for field: GuestShortcutField) throws -> Any {
+        try coerce(raw, kind: field.kind, label: field.label)
+    }
+
+    private static func coerce(_ raw: Any, kind: GuestShortcutField.Kind, label: String) throws -> Any {
         let number = raw as? NSNumber
         let isBoolean = number.map { CFGetTypeID($0) == CFBooleanGetTypeID() } ?? false
 
-        switch field.kind {
+        switch kind {
         case .text:
             if let text = raw as? String { return text }
             if let url = raw as? URL { return url.absoluteString }
             if let number {
                 return isBoolean ? (number.boolValue ? "true" : "false") : number.stringValue
             }
-            throw ArgumentError(message: "「\(field.label)」需要文本。")
+            throw ArgumentError(message: "「\(label)」需要文本。")
 
         case .url:
             let candidate: String?
@@ -89,7 +159,7 @@ enum GuestShortcutArguments {
                   let scheme = components.scheme,
                   !scheme.isEmpty,
                   URL(string: candidate) != nil else {
-                throw ArgumentError(message: "「\(field.label)」需要包含协议头的有效网址（例如 https://...）。")
+                throw ArgumentError(message: "「\(label)」需要包含协议头的有效网址（例如 https://...）。")
             }
             return candidate
 
@@ -101,7 +171,7 @@ enum GuestShortcutArguments {
                let parsed = Int(text) {
                 return parsed
             }
-            throw ArgumentError(message: "「\(field.label)」需要整数。")
+            throw ArgumentError(message: "「\(label)」需要整数。")
 
         case .decimal:
             if !isBoolean, let number, number.doubleValue.isFinite {
@@ -112,7 +182,7 @@ enum GuestShortcutArguments {
                parsed.isFinite {
                 return parsed
             }
-            throw ArgumentError(message: "「\(field.label)」需要数字。")
+            throw ArgumentError(message: "「\(label)」需要数字。")
 
         case .boolean:
             if isBoolean, let number {
@@ -126,7 +196,7 @@ enum GuestShortcutArguments {
                 if truthyTokens.contains(text) { return true }
                 if falsyTokens.contains(text) { return false }
             }
-            throw ArgumentError(message: "「\(field.label)」需要布尔值（是/否、true/false、1/0）。")
+            throw ArgumentError(message: "「\(label)」需要布尔值（是/否、true/false、1/0）。")
 
         case .choice(let choices):
             let candidate: String?
@@ -138,7 +208,7 @@ enum GuestShortcutArguments {
                 candidate = nil
             }
             guard let candidate, !candidate.isEmpty else {
-                throw ArgumentError(message: "「\(field.label)」需要从可用选项中选择。")
+                throw ArgumentError(message: "「\(label)」需要从可用选项中选择。")
             }
             if let exactID = choices.first(where: { $0.id == candidate }) {
                 return exactID.id
@@ -156,11 +226,120 @@ enum GuestShortcutArguments {
                 return caseInsensitiveLabels[0].id
             }
             let allowed = choices.map { $0.label == $0.id ? $0.id : "\($0.label)（\($0.id)）" }.joined(separator: "、")
-            throw ArgumentError(message: "「\(field.label)」不支持取值「\(candidate)」，可选值：\(allowed)。")
+            throw ArgumentError(message: "「\(label)」不支持取值「\(candidate)」，可选值：\(allowed)。")
+
+        case .date:
+            if let date = raw as? Date {
+                return formattedISO8601(date)
+            }
+            if let text = raw as? String, let date = parseISO8601(text) {
+                return formattedISO8601(date)
+            }
+            if !isBoolean, let number, number.doubleValue.isFinite {
+                return formattedISO8601(Date(timeIntervalSince1970: number.doubleValue))
+            }
+            throw ArgumentError(message: "「\(label)」需要日期时间，例如 2026-11-30T17:00:00+08:00。")
+
+        case .array(let member):
+            let items: [Any]
+            if let list = raw as? [Any] {
+                items = list
+            } else if let text = raw as? String {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    items = []
+                } else {
+                    guard let data = trimmed.data(using: .utf8),
+                          let parsed = try? JSONSerialization.jsonObject(with: data),
+                          let list = parsed as? [Any] else {
+                        throw ArgumentError(message: "「\(label)」需要 JSON 列表，例如 [\"A\", \"B\"]。")
+                    }
+                    items = list
+                }
+            } else {
+                throw ArgumentError(message: "「\(label)」需要列表。")
+            }
+            var result: [Any] = []
+            for (index, item) in items.enumerated() {
+                if item is NSNull { continue }
+                do {
+                    result.append(try coerce(item, kind: member, label: label))
+                } catch let error as ArgumentError {
+                    throw ArgumentError(message: "「\(label)」的第 \(index + 1) 项：\(error.message)")
+                }
+            }
+            return result
+
+        case .file:
+            return try fileDescriptor(from: raw, label: label)
+
+        case .entity:
+            if let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                return text
+            }
+            if !isBoolean, let number {
+                return number.stringValue
+            }
+            throw ArgumentError(message: "「\(label)」需要实体编号或名称。")
 
         case .unavailable(let reason):
-            throw ArgumentError(message: "「\(field.label)」暂不支持传参：\(reason)。")
+            throw ArgumentError(message: "「\(label)」暂不支持传参：\(reason)。")
         }
+    }
+
+    private static let iso8601Formatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    private static func formattedISO8601(_ date: Date) -> String {
+        iso8601Formatter.string(from: date)
+    }
+
+    private static func parseISO8601(_ text: String) -> Date? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        // Reason: ISO8601DateFormatter cannot parse every RFC 3339 combination
+        // (fractional seconds + numeric offset fails in both option sets).
+        if let date = try? Date(trimmed, strategy: .iso8601) { return date }
+        if let date = iso8601Formatter.date(from: trimmed) { return date }
+        let fallback = ISO8601DateFormatter()
+        fallback.formatOptions = [.withInternetDateTime]
+        return fallback.date(from: trimmed)
+    }
+
+    private static func fileDescriptor(from raw: Any, label: String) throws -> [String: Any] {
+        var base64: String
+        var filename = "input.bin"
+        var typeIdentifier = "public.data"
+
+        if let dictionary = raw as? [String: Any] {
+            guard let encoded = dictionary["base64"] as? String else {
+                throw ArgumentError(message: "「\(label)」需要包含 base64 文件的词典。")
+            }
+            base64 = encoded
+            if let name = dictionary["filename"] as? String, !name.isEmpty { filename = name }
+            if let type = dictionary["typeIdentifier"] as? String, !type.isEmpty { typeIdentifier = type }
+        } else if let text = raw as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("data:"),
+               let comma = trimmed.firstIndex(of: ","),
+               trimmed[..<comma].contains(";base64"),
+               let decoded = Data(base64Encoded: String(trimmed[trimmed.index(after: comma)...])) {
+                base64 = decoded.base64EncodedString()
+            } else {
+                base64 = trimmed
+            }
+        } else {
+            throw ArgumentError(message: "「\(label)」需要文件内容的 Base64 文本。")
+        }
+
+        let compact = base64.filter { !$0.isWhitespace }
+        guard !compact.isEmpty, Data(base64Encoded: compact) != nil else {
+            throw ArgumentError(message: "「\(label)」需要文件内容的 Base64 文本。")
+        }
+        return ["base64": compact, "filename": filename, "typeIdentifier": typeIdentifier]
     }
 
     /// Fill declared default values and optionally enforce that all required parameters are present.
@@ -177,6 +356,12 @@ enum GuestShortcutArguments {
                let defaultCoerced = try? coerce(defaultText, for: field) {
                 resolved[field.id] = defaultCoerced
             }
+            if checkRequired && field.isRequired,
+               case .text = field.kind,
+               let text = resolved[field.id] as? String,
+               text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw ArgumentError(message: "缺少必填参数：「\(field.label)」（键名：\(field.id)）。")
+            }
             if checkRequired && field.isRequired && resolved[field.id] == nil {
                 if case .unavailable(let reason) = field.kind {
                     throw ArgumentError(message: "必填参数「\(field.label)」暂不支持直接传参：\(reason)。")
@@ -191,8 +376,17 @@ enum GuestShortcutArguments {
         try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
     }
 
+    /// Serialize parameters as JSON text so they can flow between Shortcuts actions as plain values.
+    static func jsonString(_ values: [String: Any]) throws -> String {
+        let data = try encodeJSON(values)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw ArgumentError(message: "无法编码参数文本。")
+        }
+        return text
+    }
+
     @available(iOS 17.0, *)
-    static func file(_ values: [String: Any], filename: String = "动作参数.json") throws -> IntentFile {
+    static func file(_ values: [String: Any], filename: String = "快捷指令参数.json") throws -> IntentFile {
         let data = try encodeJSON(values)
         return IntentFile(data: data, filename: filename, type: .json)
     }

@@ -1,0 +1,79 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  :root { --blue:#007aff; --gray:#8e8e93; --line:#e5e5ea; --bg:#f2f2f7; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#e9e9ee; font-family:-apple-system,"PingFang SC","Helvetica Neue",sans-serif; color:#111; }
+  .wrap { display:flex; gap:56px; padding:44px 40px 24px; align-items:flex-start; }
+  .col { width:380px; }
+  .caption { text-align:center; margin:0 0 14px; font-size:17px; font-weight:600; }
+  .caption small { display:block; font-weight:400; font-size:12px; color:#666; margin-top:4px; }
+  .phone { width:380px; background:#fff; border-radius:40px; box-shadow:0 18px 50px rgba(0,0,0,.18); padding:26px 14px 20px; }
+  .status { height:22px; }
+  .screen-title { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:600; padding:6px 8px 14px; }
+  .icon { width:26px; height:26px; border-radius:7px; display:flex; align-items:center; justify-content:center; color:#fff; font-size:14px; background:linear-gradient(160deg,#a06bff,#6b3cff); }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; margin:0 0 14px; overflow:hidden; }
+  .row { display:flex; align-items:center; justify-content:space-between; min-height:46px; padding:0 14px; border-top:1px solid var(--line); font-size:15px; }
+  .card .row:first-child { border-top:none; }
+  .row .label { color:#111; }
+  .row .value { color:var(--blue); display:flex; align-items:center; gap:4px; }
+  .row .value.gray { color:var(--gray); }
+  .chev { font-size:12px; color:#b0b0b5; }
+  .section { font-size:12px; color:var(--gray); padding:6px 6px 8px; }
+  .token { background:#eaf3ff; color:#0a66c2; border-radius:6px; padding:4px 8px; font-size:13px; display:inline-flex; gap:6px; align-items:center; }
+  .token .cam { width:13px; height:13px; border-radius:50%; border:2px solid #0a66c2; display:inline-block; }
+  .token-row { display:flex; align-items:center; gap:8px; min-height:50px; padding:0 14px; border-top:1px solid var(--line); }
+  .token-row:first-child { border-top:none; }
+  .token-row .x { margin-left:auto; color:#c7c7cc; font-size:18px; }
+  .add { color:var(--blue); font-size:15px; padding:13px 14px; display:flex; gap:7px; align-items:center; border-top:1px solid var(--line); }
+  .toggle { width:44px; height:26px; border-radius:13px; background:#e5e5ea; position:relative; }
+  .toggle.on { background:#34c759; }
+  .toggle i { position:absolute; top:2px; left:2px; width:22px; height:22px; border-radius:11px; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.2); }
+  .toggle.on i { left:20px; }
+  .note { font-size:11.5px; color:#666; padding:6px 4px 0; line-height:1.55; }
+  .plus { font-weight:600; }
+  .oldcard { border:1.5px dashed #c7c7cc; border-radius:14px; padding:0; margin-bottom:12px; opacity:.9; }
+  .footnote { text-align:center; font-size:12px; color:#777; margin-top:10px; max-width:900px; line-height:1.7; }
+</style></head>
+<body>
+  <div class="wrap">
+    <div class="col">
+      <p class="caption">现在：两张卡<small>合并 → 执行，合并结果作为「参数」</small></p>
+      <div class="phone">
+        <div class="status"></div>
+        <div class="screen-title"><span class="icon">⌘</span>Guest App 合并参数</div>
+        <div class="card">
+          <div class="row"><span class="label">合并</span><span class="value">Guest App 参数 +</span></div>
+        </div>
+        <div class="card">
+          <div class="row"><span class="label">参数</span><span class="value">Guest App 合并参数 <span class="chev">›</span></span></div>
+        </div>
+        <p class="note">合并每行可以选一个前面「Guest App 参数」的结果，点＋无限加。<br>执行卡片只接一个「参数」。</p>
+      </div>
+    </div>
+
+    <div class="col">
+      <p class="caption">A：把合并并进 Run<small>合并卡片消失，Run 自己带「参数列表」数组</small></p>
+      <div class="phone">
+        <div class="status"></div>
+        <div class="screen-title"><span class="icon">⌘</span>Guest App 快捷指令</div>
+        <div class="card">
+          <div class="row"><span class="label">应用</span><span class="value">MiniWatts <span class="chev">›</span></span></div>
+          <div class="row"><span class="label">快捷指令</span><span class="value">获取读数 <span class="chev">›</span></span></div>
+        </div>
+        <div class="section">参数列表（每行选一个前面「Guest App 参数」的结果）</div>
+        <div class="card">
+          <div class="token-row"><span class="token"><span class="cam"></span>Guest App 参数</span><span class="x">×</span></div>
+          <div class="token-row"><span class="token"><span class="cam"></span>Guest App 参数</span><span class="x">×</span></div>
+          <div class="add"><span class="plus">＋</span> 添加参数</div>
+        </div>
+        <div class="card">
+          <div class="row"><span class="label">缺少必填项时询问</span><span class="value"><span class="toggle on"><i></i></span></span></div>
+          <div class="row"><span class="label">在前台运行</span><span class="value"><span class="toggle"><i></i></span></span></div>
+        </div>
+        <p class="note">每行点开是魔法变量选择器，只能选「Guest App 参数」的结果——<b>仍然不能在这里选字段</b>。顺序就是参数顺序，行数可无限加。</p>
+      </div>
+    </div>
+  </div>
+  <p class="footnote">A 的本质：把现有「合并」的 [String] 数组搬进 Run 卡片，省掉一张卡，功能不变；单选一个参数时反而比现在的单参数直接选变量多一步。</p>
+</body></html>

@@ -36,10 +36,15 @@ struct GuestShortcutTests {
         try testMetadataExtractionFromTempAppBundle()
         try testCoercionExpectedAndEdgeCases()
         try testCoercionAndRequiredFailureCases()
+        try testReadTextParameters()
+        try testJSONTextRoundTripAndBOM()
+        try testDateArrayFileAndEntityCoercion()
         try testRawResponsePassThrough()
         try testValueSerializerDialogAndCollections()
         try testEntityPropertiesPreserveValues()
         try testMergeParameterFiles()
+        try testMergeTextItems()
+        try testMergeForActionValidation()
         try await testMergeIntentOutputRunsWithExistingArguments()
 
         print("GuestShortcutTests summary: \(passed) passed, \(failed) failed.")
@@ -132,6 +137,36 @@ struct GuestShortcutTests {
                   "title": { "key": "搜索词" },
                   "isOptional": true,
                   "valueType": { "searchCriteria": { "wrapper": { "typeIdentifier": 0 } } }
+                },
+                {
+                  "name": "when",
+                  "title": { "key": "时间" },
+                  "isOptional": true,
+                  "valueType": { "primitive": { "wrapper": { "typeIdentifier": 8 } } }
+                },
+                {
+                  "name": "tags",
+                  "title": { "key": "标签" },
+                  "isOptional": true,
+                  "valueType": { "array": { "wrapper": { "memberValueType": { "primitive": { "wrapper": { "typeIdentifier": 0 } } } } } }
+                },
+                {
+                  "name": "matrix",
+                  "title": { "key": "矩阵" },
+                  "isOptional": true,
+                  "valueType": { "array": { "wrapper": { "memberValueType": { "primitive": { "wrapper": { "typeIdentifier": 99 } } } } } }
+                },
+                {
+                  "name": "doc",
+                  "title": { "key": "附件" },
+                  "isOptional": true,
+                  "valueType": { "intents": { "wrapper": { "typeIdentifier": 12 } } }
+                },
+                {
+                  "name": "owner",
+                  "title": { "key": "负责人" },
+                  "isOptional": true,
+                  "valueType": { "entity": { "wrapper": { "typeName": "NoteEntity" } } }
                 }
               ]
             },
@@ -183,6 +218,25 @@ struct GuestShortcutTests {
         expect(criteriaField.kind.isEditable == true, "searchCriteria is editable as text")
         expect(criteriaField.runtimeType == .searchCriteria, "searchCriteria runtimeType")
 
+        let whenField = parsedAction.fields.first { $0.id == "when" }!
+        expect(whenField.kind.description == "日期时间", "date metadata resolves to an editable date field")
+        expect(whenField.runtimeType == .primitive(8), "date runtimeType")
+
+        let tagsField = parsedAction.fields.first { $0.id == "tags" }!
+        expect(tagsField.kind.description == "列表（文本）", "array metadata resolves to a text list")
+        expect(tagsField.runtimeType == .array(element: .primitive(0)), "array runtimeType")
+
+        let matrixField = parsedAction.fields.first { $0.id == "matrix" }!
+        expect(matrixField.kind.isEditable == false, "array of unsupported members stays unavailable")
+
+        let docField = parsedAction.fields.first { $0.id == "doc" }!
+        expect(docField.kind.description == "文件（Base64）", "file metadata resolves to base64 input")
+        expect(docField.runtimeType == .file, "file runtimeType")
+
+        let ownerField = parsedAction.fields.first { $0.id == "owner" }!
+        expect(ownerField.kind.description == "实体（编号或名称）", "entity metadata resolves to id/name text")
+        expect(ownerField.runtimeType == .entity(typeName: "NoteEntity"), "entity runtimeType")
+
         // Edge case: hidden apps must be excluded
         let hiddenInfo: [String: Any] = ["isHidden": true, "isLocked": false]
         let hiddenData = try PropertyListSerialization.data(fromPropertyList: hiddenInfo, format: .xml, options: 0)
@@ -210,6 +264,157 @@ struct GuestShortcutTests {
         expect(minimal["count"] as? Int == 1, "default count filled")
         expect(minimal["mode"] as? String == "fast", "default mode filled")
         expect(minimal["enabled"] as? Bool == true, "default enabled filled")
+    }
+
+    static func testReadTextParameters() throws {
+        let fields = GuestShortcutCatalog.builtinTestApp().actions[0].fields
+
+        let missing = try GuestShortcutArguments.readText(nil, fields: fields)
+        expect(missing.isEmpty, "empty parameter text resolves to no values")
+        let blank = try GuestShortcutArguments.readText("   \n", fields: fields)
+        expect(blank.isEmpty, "whitespace-only parameter text resolves to no values")
+
+        let values = try GuestShortcutArguments.readText(
+            "\u{FEFF}{\"message\":\"变量文本\",\"count\":2}",
+            fields: fields
+        )
+        expect(values["message"] as? String == "变量文本", "text parameter accepts JSON text from a magic variable")
+        expect(values["count"] as? Int == 2, "text parameter keeps the JSON number type")
+        expectThrows(
+            try GuestShortcutArguments.readText("not JSON", fields: fields),
+            containing: "JSON 词典",
+            "text parameter rejects non-dictionary text"
+        )
+    }
+
+    static func testJSONTextRoundTripAndBOM() throws {
+        let fields = GuestShortcutCatalog.builtinTestApp().actions[0].fields
+        let encoded = try GuestShortcutArguments.jsonString(["message": "a\u{FEFF}b", "count": 2])
+        let decoded = try GuestShortcutArguments.readData(Data(encoded.utf8), fields: fields)
+        expect(decoded["message"] as? String == "a\u{FEFF}b", "inner BOM in a value survives the text round trip")
+        expect(decoded["count"] as? Int == 2, "jsonString output stays readable as parameters")
+        expectThrows(
+            try GuestShortcutArguments.readText("[]", fields: fields),
+            containing: "JSON 词典",
+            "array text is rejected as parameters"
+        )
+        let emptyMessage = try GuestShortcutArguments.readText("{\"message\":\"\"}", fields: fields)
+        expectThrows(
+            try GuestShortcutArguments.finalize(emptyMessage, fields: fields, checkRequired: true),
+            containing: "缺少必填参数",
+            "required text rejects an empty string"
+        )
+        expectThrows(
+            try GuestShortcutArguments.readText(#"{"bogus":1}"#, fields: fields),
+            containing: "所选快捷指令没有这个参数",
+            "unknown key names the renamed action term"
+        )
+    }
+
+    static func testDateArrayFileAndEntityCoercion() throws {
+        let dateField = GuestShortcutField(
+            id: "when",
+            label: "时间",
+            kind: .date,
+            isOptional: true,
+            defaultValue: nil,
+            runtimeType: .primitive(8)
+        )
+        let epoch = try GuestShortcutArguments.coerce(NSNumber(value: 0), for: dateField) as? String
+        expect(epoch == "1970-01-01T00:00:00.000Z", "epoch number becomes ISO 8601 date text")
+        let offset = try GuestShortcutArguments.coerce("2026-11-30T17:00:00+08:00", for: dateField) as? String
+        expect(offset == "2026-11-30T09:00:00.000Z", "date text normalizes an offset to UTC")
+        let fractional = try GuestShortcutArguments.coerce("2026-11-30T17:00:00.500+08:00", for: dateField) as? String
+        expect(fractional == "2026-11-30T09:00:00.500Z", "date text accepts fractional seconds with an offset")
+        let native = try GuestShortcutArguments.coerce(Date(timeIntervalSince1970: 0), for: dateField) as? String
+        expect(native == "1970-01-01T00:00:00.000Z", "a native Date becomes ISO 8601 text")
+        expectThrows(
+            try GuestShortcutArguments.coerce("明天", for: dateField),
+            containing: "日期时间",
+            "date rejects arbitrary text"
+        )
+
+        let numberList = GuestShortcutField(
+            id: "scores",
+            label: "分数",
+            kind: .array(member: .integer),
+            isOptional: true,
+            defaultValue: nil,
+            runtimeType: .array(element: .primitive(2))
+        )
+        let list = try GuestShortcutArguments.coerce(["1", 2, NSNull()], for: numberList) as? [Int]
+        expect(list == [1, 2], "array coerces members and drops null entries")
+        let listText = try GuestShortcutArguments.coerce("[1, \"2\"]", for: numberList) as? [Int]
+        expect(listText == [1, 2], "array accepts a JSON list text")
+        let blankList = try GuestShortcutArguments.coerce("  ", for: numberList) as? [Int]
+        expect(blankList == [], "blank text is an empty list")
+        expectThrows(
+            try GuestShortcutArguments.coerce(["1", "x"], for: numberList),
+            containing: "第 2 项",
+            "array member failure names the item"
+        )
+        expectThrows(
+            try GuestShortcutArguments.coerce("not JSON", for: numberList),
+            containing: "JSON 列表",
+            "array rejects malformed list text"
+        )
+
+        let fileField = GuestShortcutField(
+            id: "doc",
+            label: "附件",
+            kind: .file,
+            isOptional: true,
+            defaultValue: nil,
+            runtimeType: .file
+        )
+        let file = try GuestShortcutArguments.coerce("aGVsbG8=", for: fileField) as? [String: Any]
+        expect(file?["base64"] as? String == "aGVsbG8=", "base64 text becomes a file descriptor")
+        expect(file?["filename"] as? String == "input.bin", "file descriptor defaults its filename")
+        expect(file?["typeIdentifier"] as? String == "public.data", "file descriptor defaults its type")
+        let dataURL = try GuestShortcutArguments.coerce("data:text/plain;base64,aGVsbG8=", for: fileField) as? [String: Any]
+        expect(dataURL?["base64"] as? String == "aGVsbG8=", "data URL is decoded into a file descriptor")
+        let named = try GuestShortcutArguments.coerce(
+            ["base64": "aGVsbG8=", "filename": "note.txt", "typeIdentifier": "public.plain-text"],
+            for: fileField
+        ) as? [String: Any]
+        expect(named?["filename"] as? String == "note.txt", "file descriptor keeps the provided filename")
+        expect(named?["typeIdentifier"] as? String == "public.plain-text", "file descriptor keeps the provided type")
+        expectThrows(
+            try GuestShortcutArguments.coerce("not*base64!", for: fileField),
+            containing: "Base64",
+            "file rejects invalid base64"
+        )
+        expectThrows(
+            try GuestShortcutArguments.coerce(["filename": "note.txt"], for: fileField),
+            containing: "base64",
+            "file rejects a dictionary without content"
+        )
+
+        let entityField = GuestShortcutField(
+            id: "owner",
+            label: "负责人",
+            kind: .entity(typeName: "NoteEntity"),
+            isOptional: true,
+            defaultValue: nil,
+            runtimeType: .entity(typeName: "NoteEntity")
+        )
+        let entityText = try GuestShortcutArguments.coerce("User-42", for: entityField) as? String
+        expect(entityText == "User-42", "entity keeps a text identifier")
+        let entityNumber = try GuestShortcutArguments.coerce(NSNumber(value: 42), for: entityField) as? String
+        expect(entityNumber == "42", "entity converts a numeric identifier")
+        expectThrows(
+            try GuestShortcutArguments.coerce("  ", for: entityField),
+            containing: "实体",
+            "entity rejects blank text"
+        )
+
+        let merged = try GuestShortcutArguments.mergeForAction(
+            [#"{"scores":["1","2"]}"#, #"{"when":"2026-11-30T09:00:00Z","owner":"User-42"}"#],
+            fields: [numberList, dateField, entityField]
+        )
+        expect(merged["scores"] as? [Int] == [1, 2], "action merge coerces a list value")
+        expect(merged["when"] as? String == "2026-11-30T09:00:00.000Z", "action merge coerces a date value")
+        expect(merged["owner"] as? String == "User-42", "action merge coerces an entity identifier")
     }
 
     // MARK: - 4. Failure & Error Cases
@@ -395,20 +600,86 @@ struct GuestShortcutTests {
         expectThrows(try GuestShortcutArguments.mergeData([Data("[1,2]".utf8)]), containing: "词典", "merge rejects non-dictionary JSON")
     }
 
+    static func testMergeTextItems() throws {
+        let merged = try GuestShortcutArguments.mergeText([
+            "{\"message\":\"早安\",\"count\":2}",
+            "  {\"enabled\":false,\"count\":0}  ",
+            "\u{FEFF}{\"mode\":\"strict\",\"endpoint\":\"https://example.com\"}"
+        ])
+        expect(merged["message"] as? String == "早安", "text merge retains an earlier item")
+        expect(merged["count"] as? Int == 0, "text merge lets a later duplicate key win")
+        expect(merged["enabled"] as? Bool == false, "text merge preserves a boolean false")
+        expect(merged["mode"] as? String == "strict", "text merge accepts surrounding whitespace")
+        expect(merged["endpoint"] as? String == "https://example.com", "text merge keeps URL text verbatim")
+
+        let single = try GuestShortcutArguments.mergeText(["{\"message\":\"single\"}"])
+        expect(single.count == 1, "one text item merges without extra keys")
+
+        expectThrows(try GuestShortcutArguments.mergeText([]), containing: "至少添加一个", "empty text list is rejected")
+        expectThrows(try GuestShortcutArguments.mergeText(["not JSON"]), containing: "第 1 项", "invalid text item is rejected")
+        expectThrows(try GuestShortcutArguments.mergeText(["{}", "  "]), containing: "第 2 项", "blank text item is rejected")
+        expectThrows(try GuestShortcutArguments.mergeText(["[]"]), containing: "词典", "text merge rejects non-dictionary JSON")
+    }
+
+    static func testMergeForActionValidation() throws {
+        let fields = GuestShortcutCatalog.builtinTestApp().actions[0].fields
+
+        let none = try GuestShortcutArguments.mergeForAction(nil, fields: fields)
+        expect(none.isEmpty, "nil action parameter list means no values")
+        let empty = try GuestShortcutArguments.mergeForAction([], fields: fields)
+        expect(empty.isEmpty, "empty action parameter list means no values")
+
+        let merged = try GuestShortcutArguments.mergeForAction([
+            "{\"message\":\"早安\"}",
+            "{\"count\":\"2\"}"
+        ], fields: fields)
+        expect(merged["message"] as? String == "早安", "action merge keeps a valid field")
+        expect(merged["count"] as? Int == 2, "action merge coerces each item against the selected action")
+
+        expectThrows(
+            try GuestShortcutArguments.mergeForAction(["{\"unknown\":1}"], fields: fields),
+            containing: "不属于当前快捷指令",
+            "action merge rejects fields from another app or action"
+        )
+        expectThrows(
+            try GuestShortcutArguments.mergeForAction([
+                "{\"message\":\"a\"}",
+                "{\"message\":\"b\"}"
+            ], fields: fields),
+            containing: "同一个参数只放一项",
+            "action merge rejects duplicate fields across items"
+        )
+        expectThrows(
+            try GuestShortcutArguments.mergeForAction(["not JSON"], fields: fields),
+            containing: "第 1 项",
+            "action merge identifies invalid JSON"
+        )
+        expectThrows(
+            try GuestShortcutArguments.mergeForAction(["{}", "  "], fields: fields),
+            containing: "空的",
+            "action merge identifies a blank item"
+        )
+        expectThrows(
+            try GuestShortcutArguments.mergeForAction(["{\"count\":\"abc\"}"], fields: fields),
+            containing: "第 1 项",
+            "action merge identifies a type mismatch"
+        )
+    }
+
     static func testMergeIntentOutputRunsWithExistingArguments() async throws {
         let intent = MergeGuestArgumentsIntent()
         intent.parameters = [
-            try GuestShortcutArguments.file(["message": "运行测试"]),
-            try GuestShortcutArguments.file(["count": 3]),
-            try GuestShortcutArguments.file(["enabled": false])
+            #"{"message":"运行测试"}"#,
+            #"{"count":3}"#,
+            #"{"enabled":false}"#
         ]
         let result = try await intent.perform()
-        guard let file = result.value else {
-            expect(false, "merge intent returns a parameter file")
+        guard let text = result.value else {
+            expect(false, "merge intent returns JSON text")
             return
         }
         let fields = GuestShortcutCatalog.builtinTestApp().actions[0].fields
-        let values = try GuestShortcutArguments.read(file, fields: fields)
+        let values = try GuestShortcutArguments.readText(text, fields: fields)
         let resolved = try GuestShortcutArguments.finalize(values, fields: fields, checkRequired: true)
         expect(resolved["message"] as? String == "运行测试", "merge output plugs into the existing execution parameter reader")
         expect(resolved["count"] as? Int == 3, "merge intent includes a second selected parameter result")

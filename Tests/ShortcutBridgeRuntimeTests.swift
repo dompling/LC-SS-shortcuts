@@ -39,6 +39,34 @@ struct RuntimeOptionalValueIntent: AppIntent {
     func perform() async throws -> RuntimeOptionalValueResult { RuntimeOptionalValueResult() }
 }
 
+struct RuntimeDateParameterIntent: AppIntent {
+    static var title: LocalizedStringResource = "Date parameter"
+    @Parameter(title: "When") var when: Date?
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        guard let when else { return .result(value: "nil") }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return .result(value: formatter.string(from: when))
+    }
+}
+
+struct RuntimeArrayParameterIntent: AppIntent {
+    static var title: LocalizedStringResource = "Array parameter"
+    @Parameter(title: "Tags") var tags: [String]?
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        .result(value: tags?.joined(separator: "|") ?? "nil")
+    }
+}
+
+struct RuntimeFileParameterIntent: AppIntent {
+    static var title: LocalizedStringResource = "File parameter"
+    @Parameter(title: "Doc") var doc: IntentFile?
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        guard let doc else { return .result(value: "nil") }
+        return .result(value: "\(doc.filename):\(doc.data.count)")
+    }
+}
+
 struct RuntimeLastIntent: AppIntent {
     static var title: LocalizedStringResource = "Last"
     @Parameter(title: "Message", default: "unassigned") var message: String
@@ -258,7 +286,7 @@ struct ShortcutBridgeRuntimeTests {
         }
     }
 
-    static func execute<I: AppIntent>(_ type: I.Type) async throws -> [String: Any] {
+    static func execute<I: AppIntent>(_ type: I.Type, parameters: [String: Any] = [:]) async throws -> [String: Any] {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LCRuntimeTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -267,7 +295,7 @@ struct ShortcutBridgeRuntimeTests {
             "intentIdentifier": String(describing: type),
             "fullyQualifiedTypeName": String(reflecting: type),
             "mangledTypeName": _mangledTypeName(type) ?? "",
-            "parameters": [:]
+            "parameters": parameters
         ]
         let handled = await withCheckedContinuation { continuation in
             ShortcutBridgeDirectRunner.executeRequest(request, responsesDir: directory.path, requestId: requestId) { handled in
@@ -292,6 +320,19 @@ struct ShortcutBridgeRuntimeTests {
         expect(empty["success"] as? Bool == true && empty["kind"] as? String == "empty", "void result stays empty")
         let optional = try await execute(RuntimeOptionalValueIntent.self)
         expect(optional["success"] as? Bool == true && optional["kind"] as? String == "empty", "nested optional nil stays empty")
+        let dateText = try await execute(RuntimeDateParameterIntent.self, parameters: ["when": "2026-11-30T17:00:00+08:00"])
+        expect(dateText["value"] as? String == "2026-11-30T09:00:00Z", "date parameter is parsed from ISO 8601 text with an offset")
+        let dateNumber = try await execute(RuntimeDateParameterIntent.self, parameters: ["when": 0])
+        expect(dateNumber["value"] as? String == "1970-01-01T00:00:00Z", "date parameter accepts a unix timestamp")
+        let badDate = try await execute(RuntimeDateParameterIntent.self, parameters: ["when": "明天"])
+        expect(badDate["success"] as? Bool == false, "invalid date parameter is reported as a failure")
+        let array = try await execute(RuntimeArrayParameterIntent.self, parameters: ["tags": ["a", "b"]])
+        expect(array["value"] as? String == "a|b", "array parameter injects every member")
+        let file = try await execute(
+            RuntimeFileParameterIntent.self,
+            parameters: ["doc": ["base64": "aGVsbG8=", "filename": "hello.txt", "typeIdentifier": "public.plain-text"]]
+        )
+        expect(file["value"] as? String == "hello.txt:5", "file parameter is rebuilt from a base64 descriptor")
         try await expectText(RuntimeFirstIntent.self, "assigned final", "two-hop chain preserves existing assigned parameter instances")
         try await expectText(RuntimeStoredChainIntent.self, "stored assignment", "custom stored opensIntent remains compatible")
         try await expectText(RuntimeStoredFallbackChainIntent.self, "fallback assignment", "nil stored opensIntent falls through to populated anyOpensIntent")

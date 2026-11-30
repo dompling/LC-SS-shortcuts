@@ -1,17 +1,16 @@
 import AppIntents
 import Foundation
-import UniformTypeIdentifiers
 
 @available(iOS 17.0, *)
 struct SetGuestArgumentIntent: AppIntent {
     static let title: LocalizedStringResource = "Guest App 参数"
-    static let description = IntentDescription("为 Guest App 的一个操作准备一个参数，例如搜索词、次数或网址。\n有固定选项时用「从列表选择」，文本、数字或网址用「直接填写」，两项只填一项。\n只需一个参数时，可直接将结果交给「执行应用操作」。需要多个参数时，分别添加本步骤，再用「Guest App 合并参数」汇总。")
+    static let description = IntentDescription("为 Guest App 的一个快捷指令准备一个参数，例如搜索词、次数、网址、日期或列表。\n有固定选项时用「从列表选择」，文本、数字、网址、日期或列表用「直接填写」，两项只填一项。\n结果可以直接交给「Guest App 快捷指令」的「参数列表」，也可以作为「Guest App 合并参数」的一项。")
     static let openAppWhenRun = false
 
     @Parameter(title: "应用")
     var app: GuestAppOption
 
-    @Parameter(title: "操作", query: SetParamActionQuery())
+    @Parameter(title: "快捷指令", query: SetParamActionQuery())
     var action: GuestActionOption
 
     @Parameter(title: "要填写的项目", query: SetParamFieldQuery())
@@ -37,13 +36,13 @@ struct SetGuestArgumentIntent: AppIntent {
         }
     }
 
-    func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
         guard let chosenAction = GuestShortcutOptions.action(appID: app.id, actionID: action.id) else {
-            throw ArgumentError(message: "应用或操作已变化，请重新选择。")
+            throw ArgumentError(message: "应用或快捷指令已变化，请重新选择。")
         }
         guard field.actionID == chosenAction.id,
               let targetField = chosenAction.fields.first(where: { $0.id == field.fieldKey }) else {
-            throw ArgumentError(message: "所选填写项目不属于当前操作，请重新选择。")
+            throw ArgumentError(message: "所选填写项目不属于当前快捷指令，请重新选择。")
         }
 
         var values: [String: Any] = [:]
@@ -67,6 +66,6 @@ struct SetGuestArgumentIntent: AppIntent {
         }
 
         GuestShortcutLogger.log("SetArg", "设置参数 app=\(app.name) action=\(action.name) key=\(targetField.id) val=\(values[targetField.id] ?? "nil")")
-        return .result(value: try GuestShortcutArguments.file(values))
+        return .result(value: try GuestShortcutArguments.jsonString(values))
     }
 }

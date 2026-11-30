@@ -91,6 +91,21 @@ extension Optional: BridgeOptionalType {
     }
 }
 
+private protocol BridgeArrayType {
+    static var bridgeElementType: Any.Type { get }
+    static func bridgeMakeArray(_ elements: [Any]) -> Any?
+}
+
+extension Array: BridgeArrayType {
+    static var bridgeElementType: Any.Type { Element.self }
+    static func bridgeMakeArray(_ elements: [Any]) -> Any? { elements as? [Element] }
+}
+
+@available(iOS 16.0, *)
+extension AppEntity {
+    static func bridgeDefaultQuery() -> any EntityQuery { defaultQuery }
+}
+
 @available(iOS 16.0, *)
 private func instantiateAppEnum<E: AppEnum>(_ enumType: E.Type, from rawString: String) -> E? {
     if let raw = E.RawValue(rawString), let exact = E(rawValue: raw) {
@@ -283,7 +298,7 @@ public final class ShortcutBridgeDirectRunner: NSObject {
                 continue
             }
             let key = rawLabel.hasPrefix("_") ? String(rawLabel.dropFirst()) : rawLabel
-            let status = try populateParameter(paramBox, key: key, rawValue: parameters[key])
+            let status = try await populateParameter(paramBox, key: key, rawValue: parameters[key])
             injectedSummary[key] = status
         }
         return (try await performIntent(intent, depth: 0), injectedSummary)
@@ -329,10 +344,13 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         _ box: P,
         key: String,
         rawValue: Any?
-    ) throws -> String {
+    ) async throws -> String {
         guard let param = box as? IntentParameter<P.Value> else { return "skipped" }
         if let rawValue, !(rawValue is NSNull) {
-            guard let converted = convertValue(rawValue, to: P.Value.self) as? P.Value else {
+            // Reason: casting an `Any?` straight to an optional target type turns a
+            // failed conversion (nil) into a successful nil assignment, hiding the error.
+            let convertedValue = await convertValue(rawValue, to: P.Value.self)
+            guard let convertedValue, let converted = convertedValue as? P.Value else {
                 throw NSError(
                     domain: "ShortcutBridge",
                     code: 2,
@@ -363,9 +381,9 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         return "untouched"
     }
 
-    private static func convertValue(_ raw: Any, to targetType: Any.Type) -> Any? {
+    private static func convertValue(_ raw: Any, to targetType: Any.Type) async -> Any? {
         if let optType = targetType as? any BridgeOptionalType.Type {
-            guard let inner = convertValue(raw, to: optType.wrappedType) else { return nil }
+            guard let inner = await convertValue(raw, to: optType.wrappedType) else { return nil }
             return optType.wrapValue(inner)
         }
         if targetType == String.self { return (raw as? String) ?? "\(raw)" }
@@ -383,14 +401,92 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         if targetType == Double.self { return (raw as? NSNumber)?.doubleValue ?? (raw as? String).flatMap(Double.init) }
         if targetType == Decimal.self { return (raw as? NSNumber)?.decimalValue ?? (raw as? String).flatMap { Decimal(string: $0) } }
         if targetType == URL.self { return (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:)) }
+        if targetType == Date.self {
+            if let date = raw as? Date { return date }
+            if let number = raw as? NSNumber {
+                return Date(timeIntervalSince1970: number.doubleValue)
+            }
+            if let text = raw as? String {
+                return parseBridgeDate(text)
+            }
+            return nil
+        }
+        if targetType == IntentFile.self {
+            return makeBridgeIntentFile(from: raw)
+        }
         if targetType == AttributedString.self { return AttributedString((raw as? String) ?? "\(raw)") }
         if #available(iOS 17.2, *), targetType == StringSearchCriteria.self {
             return StringSearchCriteria(term: (raw as? String) ?? "\(raw)")
+        }
+        if let arrayType = targetType as? any BridgeArrayType.Type {
+            guard let list = raw as? [Any] else { return nil }
+            var converted: [Any] = []
+            converted.reserveCapacity(list.count)
+            for item in list {
+                guard let value = await convertValue(item, to: arrayType.bridgeElementType) else { return nil }
+                converted.append(value)
+            }
+            return arrayType.bridgeMakeArray(converted)
+        }
+        if let entityType = targetType as? any AppEntity.Type {
+            let identifier: String
+            if let text = raw as? String {
+                identifier = text
+            } else if let number = raw as? NSNumber {
+                identifier = number.stringValue
+            } else {
+                return nil
+            }
+            return await resolveBridgeEntity(entityType, identifier: identifier)
         }
         if let enumType = targetType as? any AppEnum.Type {
             return instantiateAppEnum(enumType, from: (raw as? String) ?? "\(raw)")
         }
         return raw
+    }
+
+    private static func parseBridgeDate(_ text: String) -> Date? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        // Reason: ISO8601DateFormatter cannot parse every RFC 3339 combination
+        // (fractional seconds + numeric offset fails in both option sets).
+        if let date = try? Date(trimmed, strategy: .iso8601) { return date }
+        if let seconds = Double(trimmed) { return Date(timeIntervalSince1970: seconds) }
+        return nil
+    }
+
+    private static func makeBridgeIntentFile(from raw: Any) -> IntentFile? {
+        guard let dictionary = raw as? [String: Any],
+              let encoded = dictionary["base64"] as? String else { return nil }
+        let compact = encoded.filter { !$0.isWhitespace }
+        guard !compact.isEmpty, let data = Data(base64Encoded: compact) else { return nil }
+        let filename = (dictionary["filename"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "input.bin"
+        let typeString = (dictionary["typeIdentifier"] as? String) ?? "public.data"
+        let type = UTType(typeString) ?? .data
+        return IntentFile(data: data, filename: filename, type: type)
+    }
+
+    private static func resolveBridgeEntity(_ entityType: any AppEntity.Type, identifier: String) async -> Any? {
+        await resolveBridgeEntityQuery(entityType.bridgeDefaultQuery(), identifier: identifier)
+    }
+
+    private static func resolveBridgeEntityQuery<Q: EntityQuery>(_ query: Q, identifier: String) async -> Any? {
+        if let stringQuery = query as? any EntityStringQuery {
+            if let value = await queryBridgeStringEntities(stringQuery, identifier: identifier) {
+                return value
+            }
+        }
+        guard let id = Q.Entity.ID.entityIdentifier(for: identifier) else { return nil }
+        guard let entities = try? await query.entities(for: [id]), let first = entities.first else { return nil }
+        return first
+    }
+
+    private static func queryBridgeStringEntities<Q: EntityStringQuery>(
+        _ query: Q,
+        identifier: String
+    ) async -> Any? {
+        guard let values = try? await query.entities(matching: identifier) else { return nil }
+        return (values as? [Any])?.first
     }
 
     // MARK: - Verbatim Output Serialization

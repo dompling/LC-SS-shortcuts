@@ -13,3 +13,103 @@
 5. 完整测试、构建/静态分析、独立复核；使用实际构建值展开签名权限，验证全部 Mach-O、IPA 重新解包后的深度签名与动作 metadata，随后交付并确认 iCloud 上传。
 
 清理约束：不增加 Entity 持久化协议、不增加另一套执行框架、不用固定数量字段伪装动态“＋”；不修改无关路由和执行桥接。保留必要兼容，删除已证实无效的 UI 提示。
+
+## 实施记录（2026-11-30）
+
+- `MergeGuestArgumentsIntent` 的输入由 `[IntentFile]` 改为 `[String]`（默认空数组），移除文件类型限制；输出仍为 JSON `IntentFile`，上游「Guest App 参数」和下游「Guest App 快捷指令」格式不变。
+- `GuestShortcutArguments.mergeText` 逐项按 JSON 词典解析（去首尾空白与 BOM），保留“后添加覆盖同名键”；`mergeData` 同步增强，空项、非 UTF-8、非词典均按行号报错。
+- 回归：`bash Tests/run-tests.sh` 169 通过（80 + 52 + 12 + 25）。
+- iOS 构建：`xcodebuild -project LiveContainer.xcodeproj -scheme LaunchAppExtension -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build` BUILD SUCCEEDED。生成元数据中 `parameters` 为 `array`，`memberValueType` 为 `primitive.typeIdentifier = 0`（String），默认值 `[]`。
+- 未验证（需真机）：编辑器中的「＋」逐项添加、逐项选择魔法变量、运行后合并结果；以及 iOS 26.2.1 中字符串数组输入可能被清空（FB21808619）的实际表现。当前环境无法驱动模拟器里的快捷指令编辑器（无 UI 自动化/辅助功能通道），不以元数据或编译通过代替 UI 验证。
+
+## 交付记录（2026-11-30 16:12，最新）
+
+- 交付目录：`~/Library/Mobile Documents/com~apple~CloudDocs/LC-SS-shortcuts/2026-11-30_16-12-35_merge-string-param/`，含 `LiveContainer.ipa`、`LiveContainer+SideStore.ipa`、`SHA256SUMS.txt`。
+- 构建：Release 归档（`0fbcaee+working-tree`）；ad-hoc 签名，权限按各 target 的 entitlements 用实际构建值展开。
+- 校验：两个 IPA 重新解包后 `codesign --verify --deep --strict` 通过；Mach-O 数量 11 / 15；`__TEXT,__text` 与签名前一致；动作元数据为「Guest App 快捷指令」与可空 String「参数」，合并参数为 String 数组；SideStore 变体含 widget、ALTAppGroups 与 URL scheme。
+- 说明：`2026-11-30_16-01-29_merge-string-param` 为同一轮较早构建，动作名仍是旧的「执行应用操作」，已被本目录取代。
+- 真机 UI 验证（「＋」逐项添加、魔法变量逐项选择、运行结果）仍未完成。
+
+## 交互调整（2026-11-30 16:12）
+
+- 「执行应用操作」更名为「Guest App 快捷指令」；相关描述与互相引用同步更新。
+- 其「传给操作的参数」改为「参数」，类型由 `IntentFile?` 改为 `String?`，快捷键编辑器中可直接输入或选择变量，不再弹出文件选择器。
+- 新增 `GuestShortcutArguments.readText` 读取 JSON 文本参数，并提供空值、空白、BOM、非法文本回归。
+
+## 审查修复记录（2026-11-30 16:35）
+
+- 全链路改为文本：`SetGuestArgumentIntent` 与 `MergeGuestArgumentsIntent` 的输出由 `IntentFile` 改为 JSON 文本（`ReturnsValue<String>`，新增 `GuestShortcutArguments.jsonString`）。动作元数据核对：两者 `outputType` 均为 `primitive.typeIdentifier = 0`；「Guest App 快捷指令」的「参数」为可选 String，`resolvableInputTypes` 已含 String 与 String 数组，上一步结果可直连。
+- 术语统一为「快捷指令」：动作卡片参数、实体类型显示名、摘要、错误文案、默认文件名（`快捷指令参数.json`）。错误文案改为「参数需要一段 JSON 词典文本，例如 {"键名": 值}。」；未知键改为「所选快捷指令没有这个参数：<键>」。
+- `promptMissing`：只询问可编辑字段（`.unavailable` 交给 finalize 报准确错误）；每次询问前清空同类型共享槽位（`IntentParameter.wrappedValue = nil`），避免复用上一次答案。
+- 必填文本：`finalize` 对必填 `.text` 拒绝纯空白字符串。
+- 清理：删除死代码 `read(_:IntentFile?)` 与未使用的 `UniformTypeIdentifiers` 导入；BOM 统一为只去前导 BOM（值内部的 BOM 保留）；新增 `testJSONTextRoundTripAndBOM`、空串必填、未知键等回归。
+- 回归：`bash Tests/run-tests.sh` 179 通过（90 + 52 + 12 + 25）。
+- 仍未真机验证：编辑器内动作链直连、运行时多同类型字段的重复询问、iOS 26.2.1 字符串数组清空（FB21808619）。旧快捷指令中已配置的 IntentFile 参数需重新选择为新文本参数，否则可能按默认值执行。
+
+## 交付记录（2026-11-30 16:37，最新）
+
+- 交付目录：`~/Library/Mobile Documents/com~apple~CloudDocs/LC-SS-shortcuts/2026-11-30_16-37-12_merge-string-param/`，含 `LiveContainer.ipa`、`LiveContainer+SideStore.ipa`、`SHA256SUMS.txt`。
+- SHA256：`c507f74814e642724380de692c8f366a4863b0a82239ef9089f57abbd114f37c  LiveContainer.ipa`；`4a561683b2c31a463809b43afe8d55b88d46f731f23474a6a354ed89ef30c7f7  LiveContainer+SideStore.ipa`。`shasum -a 256 -c` 通过。
+- 校验：两个 IPA 的 `codesign --verify --deep --strict` 通过；Mach-O 数量 11 / 15 与预期一致；`__TEXT,__text` 与签名前一致；IPA 内元数据确认动作标题「Guest App 快捷指令」、参数「参数」为 String，Set/Merge 输出均为 String（typeIdentifier 0），Merge 输入仍为 String 数组；SideStore 变体含 widget、ALTAppGroups 与 URL scheme。
+- `LCVersionInfo`：`Release (feat/dynamic-shortcut-bridge/0fbcaee+working-tree, 2026-11-30_16-37-12)`。
+- 该目录取代 16:01 与 16:12 两个旧目录；旧目录未删除，仅保留作对照。
+
+## 字典式参数调研（2026-11-30 16:44）
+
+- 问题：选择快捷指令后，能否在卡片里动态生成多行「选项（字段）+ 选项值」。
+- 结论：iOS 17–27 的 AppIntents 不支持。`@Parameter` 与卡片结构在编译期写进 metadata；`ParameterSummaryBuilder` 只有 `buildExpression`/`buildBlock`，无循环/分支/数组构建；`When` 的比较值只能是编译期常量（hasValue/常量相等/常量集合/常量大小/实体常量 ID），无法遍历运行时字段集合；不存在 Dictionary 参数类型（SDK swiftinterface 中 `Dictionary` 计数为 0）；`@Property` 不产生编辑控件，实体数组行只能选现成实体；`requestValue` 是运行时弹窗，不是编辑器行。
+- 可行替代（按推荐顺序）：
+  1. `[String]` 数组：Run 动作新增「参数列表」，每项选择一个前序「Guest App 参数」动作的输出，`perform` 内合并；原生「＋」增删行、每行可插变量，可废弃「Guest App 合并参数」。注意 iOS 26.2 字符串数组输入被清空反馈 FB21808619，规避方式：数组参数设为可选且不设 `default: []`。
+  2. 固定 2–3 组「键下拉 + 值」槽位（query 依赖所选快捷指令，`When` 常量链渐显）：唯一能行内键下拉，但行数固定、卡片臃肿。
+  3. 保留 JSON 文本参数作兜底。
+  4. `键=值` 文本数组不推荐（键要手打）。
+
+## 方案 A 实施记录（2026-11-30 17:05）
+
+- 用户选择方案 A：不再要求先走「Guest App 合并参数」，把数组合并直接并入「Guest App 快捷指令」。
+- `RunGuestActionIntent`：`parameters` 由 `String?` 改为 `[String]?`，标题「参数列表」，不设 `default: []`（规避 FB21808619）；`perform` 改用新增的 `GuestShortcutArguments.mergeOptionalText`（nil 或空数组 = 不传参数，非空逐项合并 JSON 文本）。
+- 动作描述改为「点『参数列表』下方的『＋』逐项添加前面『Guest App 参数』的结果，顺序即参数顺序」；「Guest App 合并参数」动作保留，未删除，供旧快捷指令与超过卡片容量的场景使用。
+- 新增 `testMergeOptionalText`（nil、空数组、多项覆盖、保留前项）；`bash Tests/run-tests.sh` 183 通过（94 + 52 + 12 + 25）。
+- 待验证：归档产物中「参数列表」是否为 String 数组、编辑器是否为逐项行/「＋」、单参数与多参数实际执行；真机 UI 仍未验证。
+
+## 交付记录（2026-11-30 17:05，方案 A）
+
+- 交付目录：`~/Library/Mobile Documents/com~apple~CloudDocs/LC-SS-shortcuts/2026-11-30_17-05-26_run-array-param/`，含 `LiveContainer.ipa`、`LiveContainer+SideStore.ipa`、`SHA256SUMS.txt`。
+- SHA256：`4f70fa69d33e360fb3175ac0561169841ae9c5a87e0a41b82aeb173989246235  LiveContainer.ipa`；`c278e9bd8b64ca69ad74ab79fd6032e02d33bbc6b4a258c4d0b668fc1f7110f7  LiveContainer+SideStore.ipa`。
+- 校验：两个 IPA `codesign --verify --deep --strict` 通过；Mach-O 11/15 与预期一致；`__TEXT,__text` 未变；元数据确认「Guest App 快捷指令」的「参数列表」为可选 String 数组（member typeIdentifier 0），Merge 仍为 String 数组；SideStore 变体含 widget、ALTAppGroups、URL scheme。
+- `LCVersionInfo`：`Release (feat/dynamic-shortcut-bridge/0fbcaee+working-tree, 2026-11-30_17-05-26)`。
+- 取代 16:37 交付；旧目录仍保留。真机 UI（参数列表逐行「＋」、选变量、执行）仍未验证。
+
+## 参数列表校验修复（2026-11-30 17:15）
+
+- 问题：`mergeOptionalText` 只解析合并、不校验字段归属；跨 App/动作的参数键会被静默忽略、同名键会被后项覆盖，类型错误还会被 runner 强转。同一变量重复两行则只是同一个词典合并两次，另一个字段静默缺失。
+- `GuestShortcutArguments.mergeForAction(_:fields:)` 取代 `mergeOptionalText`：逐项 trim/去前导 BOM、解析 JSON、检查键是否属于当前动作、按字段 coerce；未知键报「参数列表的第 N 项包含不属于当前快捷指令的参数：<键>。请检查是否选错了应用或快捷指令。」；空项、非法 JSON、类型错误均带行号；跨项重复键报「第 N 项与第 M 项都设置了「<标签>」，同一个参数只放一项。」
+- `RunGuestActionIntent.perform` 改用 `mergeForAction`；描述改为「每项设置一个字段，同一个字段只放一项」并明确「一个动作只对应一个应用的一个快捷指令；多个应用请分别添加动作」；删除误导的「顺序即参数顺序」。
+- 测试：新增 `testMergeForActionValidation`（nil/空、逐项 coerce、跨动作未知键、跨项重复键、非法 JSON、空项、类型错误）；`bash Tests/run-tests.sh` 188 通过（99 + 52 + 12 + 25）。
+
+## 交付记录（2026-11-30 17:16，参数列表校验）
+
+- 交付目录：`~/Library/Mobile Documents/com~apple~CloudDocs/LC-SS-shortcuts/2026-11-30_17-16-29_run-param-validation/`，含 `LiveContainer.ipa`、`LiveContainer+SideStore.ipa`、`SHA256SUMS.txt`。
+- SHA256：`17b393515e841258f270cfbe3300015690e28b51a85b1ee3cafe4cd5d30b4457  LiveContainer.ipa`；`d8feb9db3e3fe065aca733fbc9a356e9f37ba49c61f09d36cc1f38db3a6623bd  LiveContainer+SideStore.ipa`；`shasum -a 256 -c` 通过。
+- 校验：两个 IPA `codesign --verify --deep --strict` 通过；Mach-O 11/15 与预期一致；`__TEXT,__text` 与签名前一致；元数据确认「参数列表」仍为可选 String 数组（member typeIdentifier 0）、Merge 仍为 String 数组；SideStore 变体含 widget/ALTAppGroups/URL scheme；`LCVersionInfo` 为 `Release (feat/dynamic-shortcut-bridge/0fbcaee+working-tree, 2026-11-30_17-16-29)`。
+- 取代 17:05 交付；旧目录仍保留。真机验证待做：参数列表逐行「＋」与变量选择、跨动作字段报错、重复键报错、iOS 26.2.1 数组清空反馈。
+
+## 日期/列表/文件/实体参数支持（2026-11-30 17:44）
+
+- 目标：让「Guest App 快捷指令」除文本/整数/数字/布尔/选项外，也能传递日期、列表、文件、实体四类参数；补上运行时桥接与回归。
+- 目录解析（`GuestShortcutCatalog.resolveKind`）：`valueType.entity.wrapper.typeName` → `.entity`；`valueType.array.wrapper.memberValueType` → `.array(member:)`，成员不可编辑时标记 unavailable（「列表中的项目需要在应用内填写…」）；`intents` typeIdentifier 12 → `.file`；`primitive.typeIdentifier 8` → `.date`。`Kind` 改为 indirect enum 并新增四个分支，`isEditable` = 非 unavailable；`RuntimeValueSpec` 新增 `file`/`array(element:)`/`entity(typeName:)`，`bridgeDescriptor` 同步输出。
+- 文本归一（`GuestShortcutArguments.coerce(_:kind:label:)`）：`.date` 接受 Date、epoch 秒、RFC3339 文本，输出带毫秒 UTC 文本；`.array` 接受 `[Any]` 或 JSON 列表文本，逐项 coerce，错误带「第 N 项」；`.file` 接受 base64 文本、`data:...;base64,...` 或 `{base64,filename,typeIdentifier}`，输出同构词典（默认 `input.bin`/`public.data`）；`.entity` 接受文本或数字，输出字符串 id。
+- 日期解析坑：`ISO8601DateFormatter` 无法解析「带毫秒 + 数字偏移」（如 `2026-11-30T17:00:00.500+08:00`）。`GuestShortcutArguments.parseISO8601` 与 `ShortcutBridgeRunner.parseBridgeDate` 均改为优先 `try? Date(text, strategy: .iso8601)`，保留原 formatter / epoch 兜底。
+- 运行时桥接（`TweakLoader/ShortcutBridgeRunner.swift`）：`convertValue` 支持 Date、IntentFile、`[T]`（逐项递归，新增 `BridgeArrayType` 协议）、AppEntity（`defaultQuery` + `EntityStringQuery.entities(matching:)` 优先，再 `entities(for:)`）；`populateParameter`/`convertValue` 改 async；新增 `parseBridgeDate`、`makeBridgeIntentFile`、`resolveBridgeEntity(Query)`、`queryBridgeStringEntities`。
+- 运行时坑：`guard let converted = await convertValue(...) as? P.Value` 对 Optional 目标类型会把 nil 转换当成成功赋值，吞掉错误（无效日期被静默置 nil）。改为先解包 Any 再 cast，失败抛「参数「<key>」无法转换为目标类型 …」。
+- 追问（`GuestShortcutPromptHelper`）：新增「日期」槽位；每次 `requestValue` 前清空同类共享槽位；`.url`/`.array`/`.entity` 走文本槽 + coerce；`.file` 提示在「参数列表」里填 Base64。
+- 测试：`Tests/GuestShortcutTests.swift` 夹具加 when(日期)/tags([文本])/matrix([不可编辑])/doc(文件)/owner(实体)，新增 `testDateArrayFileAndEntityCoercion`（epoch/偏移/毫秒/无效文本/数组逐项失败/文件 base64 与 data URL/实体 id/合并）；`Tests/ShortcutBridgeRuntimeTests.swift` 的 `execute` 加 `parameters` 形参，新增 RuntimeDate/Array/File 三个 echo intent 与断言。`bash Tests/run-tests.sh` 231 通过（132 + 62 + 12 + 25）。
+- 未覆盖：真机验证日期/文件/实体在快捷指令编辑器中的表现；iOS 26.2.1 数组清空（FB21808619）仍待反馈。
+
+## 交付记录（2026-11-30 17:44，日期/列表/文件/实体参数）
+
+- 交付目录：`~/Library/Mobile Documents/com~apple~CloudDocs/LC-SS-shortcuts/2026-11-30_17-43-47_run-typed-param-support/`，含 `LiveContainer.ipa`、`LiveContainer+SideStore.ipa`、`SHA256SUMS.txt`。
+- SHA256：`b36dff18fd80165d22e17710891f25bebf00c3b4d2b3de2b57ac5160280e52d7  LiveContainer.ipa`；`ccc6304261b94ea64cc1a0f66eaa57abfb75dbdfbe0c7d01452595c3ab03025c  LiveContainer+SideStore.ipa`；`shasum -a 256 -c` 通过。
+- 校验：两个 IPA `codesign --verify --deep --strict` 通过；Mach-O 11/15 与预期一致；`__TEXT,__text` 与签名前逐二进制一致；entitlements 无未展开 `$()`、keychain 组 128 个；元数据确认「Guest App 快捷指令」标题与「日期（primitive 8）/参数列表（String 数组）/应用与快捷指令（实体）」、Merge 输入仍为 String 数组；SideStore 变体含 widget、SideStoreApp/OpenSSL/SideStoreSupport、ALTAppGroups、第三 URL scheme、`Open SideStore` 开关、`16SideStoreSupport…` 元数据修正。
+- `LCVersionInfo`：`Release (feat/dynamic-shortcut-bridge/0fbcaee+working-tree, 2026-11-30_17-43-47)`。
+- 取代 17:16 交付；旧目录仍保留。真机验证待做：日期选择器、文件参数（只能走 Base64）、实体按名称/编号解析。

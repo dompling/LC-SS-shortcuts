@@ -1,0 +1,101 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  :root { --blue:#007aff; --gray:#8e8e93; --line:#e5e5ea; --bg:#f2f2f7; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#e9e9ee; font-family:-apple-system,"PingFang SC","Helvetica Neue",sans-serif; color:#111; }
+  .wrap { display:flex; gap:56px; padding:44px 40px 32px; align-items:flex-start; }
+  .col { width:380px; }
+  .caption { text-align:center; margin:0 0 14px; font-size:17px; font-weight:600; }
+  .caption small { display:block; font-weight:400; font-size:12px; color:#666; margin-top:4px; }
+  .phone { width:380px; height:720px; background:#fff; border-radius:40px; box-shadow:0 18px 50px rgba(0,0,0,.18); padding:26px 14px; position:relative; overflow:hidden; }
+  .status { height:22px; }
+  .screen-title { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:600; padding:6px 8px 14px; }
+  .icon { width:26px; height:26px; border-radius:7px; display:flex; align-items:center; justify-content:center; color:#fff; font-size:14px; background:linear-gradient(160deg,#a06bff,#6b3cff); }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; margin:0 0 14px; overflow:hidden; }
+  .row { display:flex; align-items:center; justify-content:space-between; min-height:46px; padding:0 14px; border-top:1px solid var(--line); font-size:15px; }
+  .card .row:first-child { border-top:none; }
+  .row .label { color:#111; }
+  .row .value { color:var(--blue); display:flex; align-items:center; gap:4px; }
+  .row .value.gray { color:var(--gray); }
+  .chev { font-size:12px; color:#b0b0b5; }
+  .section { font-size:12px; color:var(--gray); letter-spacing:.02em; padding:6px 6px 8px; }
+  .divider { height:6px; background:var(--bg); border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+  .toggle { width:44px; height:26px; border-radius:13px; background:#e5e5ea; position:relative; }
+  .toggle.on { background:#34c759; }
+  .toggle i { position:absolute; top:2px; left:2px; width:22px; height:22px; border-radius:11px; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.2); }
+  .toggle.on i { left:20px; }
+  .note { font-size:11.5px; color:#666; padding:10px 8px 0; line-height:1.5; }
+  .badge { display:inline-block; background:#ffe9e9; color:#c62828; border-radius:6px; padding:2px 7px; font-size:11px; margin-left:6px; vertical-align:middle; }
+  .dashed { border:1.5px dashed #c7c7cc; border-radius:14px; padding:0; }
+  .combo { display:flex; gap:8px; align-items:center; padding:9px 12px; }
+  .chip { flex:1; background:#f2f2f7; border-radius:9px; padding:9px 11px; font-size:14px; display:flex; justify-content:space-between; color:#111; }
+  .chip.placeholder { color:#a1a1a6; }
+  .x { color:#c7c7cc; font-size:16px; width:18px; text-align:center; }
+  .add { color:var(--blue); font-size:15px; padding:12px 14px; display:flex; gap:6px; align-items:center; }
+  .arrow { font-weight:600; }
+  .footnote { text-align:center; font-size:12px; color:#777; margin-top:16px; max-width:900px; line-height:1.7; }
+</style></head>
+<body>
+  <div class="wrap">
+    <div class="col">
+      <p class="caption">B：实际能做的样子<small>固定 3 组，每组两行；不能点「＋」新增</small></p>
+      <div class="phone">
+        <div class="status"></div>
+        <div class="screen-title"><span class="icon">⌘</span>Guest App 快捷指令</div>
+        <div class="card">
+          <div class="row"><span class="label">应用</span><span class="value">MiniWatts <span class="chev">›</span></span></div>
+          <div class="row"><span class="label">快捷指令</span><span class="value">获取读数 <span class="chev">›</span></span></div>
+        </div>
+        <div class="section">参数（固定 3 组，空组忽略）</div>
+        <div class="card">
+          <div class="row"><span class="label">参数 1 字段</span><span class="value">单位 <span class="chev">›</span></span></div>
+          <div class="row"><span class="label">参数 1 值</span><span class="value">摄氏度 <span class="chev">›</span></span></div>
+          <div class="divider"></div>
+          <div class="row"><span class="label">参数 2 字段</span><span class="value gray">未选择 <span class="chev">›</span></span></div>
+          <div class="row"><span class="label">参数 2 值</span><span class="value gray">直接填写</span></div>
+          <div class="divider"></div>
+          <div class="row"><span class="label">参数 3 字段</span><span class="value gray">未选择 <span class="chev">›</span></span></div>
+          <div class="row"><span class="label">参数 3 值</span><span class="value gray">直接填写</span></div>
+        </div>
+        <div class="card">
+          <div class="row"><span class="label">缺少必填项时询问</span><span class="toggle on"><i></i></span></div>
+          <div class="row"><span class="label">在前台运行</span><span class="toggle"><i></i></span></div>
+        </div>
+        <div class="note">每组 = 1 个字段下拉 + 1 个值；第 4 个参数就没有位置了。字段候选会按所选快捷指令过滤。</div>
+      </div>
+    </div>
+
+    <div class="col">
+      <p class="caption">理想字典：系统不支持<span class="badge">仅示意</span><small>AppIntents 的卡片结构编译期固定，不能动态生成行</small></p>
+      <div class="phone">
+        <div class="status"></div>
+        <div class="screen-title"><span class="icon">⌘</span>Guest App 快捷指令</div>
+        <div class="card">
+          <div class="row"><span class="label">应用</span><span class="value">MiniWatts <span class="chev">›</span></span></div>
+          <div class="row"><span class="label">快捷指令</span><span class="value">获取读数 <span class="chev">›</span></span></div>
+        </div>
+        <div class="section">参数</div>
+        <div class="dashed">
+          <div class="combo">
+            <div class="chip">单位 <span class="chev">›</span></div>
+            <div class="chip">摄氏度</div>
+            <div class="x">×</div>
+          </div>
+          <div class="combo">
+            <div class="chip placeholder">选择字段 <span class="chev">›</span></div>
+            <div class="chip placeholder">选择值</div>
+            <div class="x">×</div>
+          </div>
+          <div class="add"><span class="arrow">＋</span>添加参数</div>
+        </div>
+        <div class="card">
+          <div class="row"><span class="label">缺少必填项时询问</span><span class="toggle on"><i></i></span></div>
+          <div class="row"><span class="label">在前台运行</span><span class="toggle"><i></i></span></div>
+        </div>
+        <div class="note">这才是「上面选操作，下面逐行选选项 + 选项值」的形态；但系统只允许固定参数，没有「＋」动态行。</div>
+      </div>
+    </div>
+  </div>
+  <div class="footnote">参考示意图，不是系统截图。左：当前 AppIntents 能做到的近似「字典」；右：如果系统允许动态键值行才会出现的效果。</div>
+</body></html>

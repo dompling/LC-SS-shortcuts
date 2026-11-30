@@ -1,25 +1,23 @@
 import AppIntents
 import Foundation
-import UniformTypeIdentifiers
 
 @available(iOS 17.0, *)
 struct RunGuestActionIntent: AppIntent {
-    static let title: LocalizedStringResource = "执行应用操作"
-    static let description = IntentDescription("选择应用和它提供的操作，然后实际执行并取得结果。\n先用「Guest App 参数」准备输入内容；有多个参数时，用「Guest App 合并参数」汇总。将参数或合并结果选为本步骤的「传给操作的参数」。不需要输入时留空即可。\n返回的文本、图片或文件可以交给后续步骤使用；词典或列表以 JSON 文件返回。有些操作只完成任务，没有返回内容。")
+    static let title: LocalizedStringResource = "Guest App 快捷指令"
+    static let description = IntentDescription("选择一个应用和它的一个快捷指令，然后实际执行并取得结果。\n先用「Guest App 参数」准备输入内容；有多个参数时，点「参数列表」下方的「＋」逐项添加前面「Guest App 参数」的结果，每项设置一个字段，同一个字段只放一项。一个动作只对应一个应用的一个快捷指令；多个应用请分别添加动作。不需要输入时留空即可。\n返回的文本、图片或文件可以交给后续步骤使用；词典或列表以 JSON 文件返回。有些快捷指令只完成任务，没有返回内容。")
     static let openAppWhenRun = false
 
     @Parameter(title: "应用")
     var app: GuestAppOption
 
-    @Parameter(title: "操作", query: RunActionQuery())
+    @Parameter(title: "快捷指令", query: RunActionQuery())
     var action: GuestActionOption
 
     @Parameter(
-        title: "传给操作的参数",
-        description: "选择前面「Guest App 参数」或「Guest App 合并参数」的结果。也可使用系统「词典」，键名按填写项目中的「词典键名」填写。没有要传入的内容时留空。",
-        supportedTypeIdentifiers: ["public.json", "public.plain-text"]
+        title: "参数列表",
+        description: "点「＋」逐项选择前面「Guest App 参数」的结果；每项设置一个字段，同一个字段只放一项，重复添加会报错。每项是一段 JSON 词典文本。没有要传入的内容时留空。"
     )
-    var parameters: IntentFile?
+    var parameters: [String]?
 
     @Parameter(
         title: "缺少必填项时询问",
@@ -39,10 +37,11 @@ struct RunGuestActionIntent: AppIntent {
     @Parameter(title: "文本") var text: String?
     @Parameter(title: "整数") var integer: Int?
     @Parameter(title: "数字") var decimal: Double?
+    @Parameter(title: "日期") var date: Date?
     @Parameter(title: "选项") var choice: String?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("在\(\.$app)中执行\(\.$action)") {
+        Summary("执行\(\.$app)的\(\.$action)") {
             \.$parameters
             \.$promptMissing
             \.$launchAppIfNeeded
@@ -52,18 +51,19 @@ struct RunGuestActionIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile?> {
         guard let chosenApp = GuestShortcutOptions.app(withID: app.id),
               let chosenAction = chosenApp.actions.first(where: { $0.id == action.id }) else {
-            throw ArgumentError(message: "所选应用或操作已变化，请重新选择。")
+            throw ArgumentError(message: "所选应用或快捷指令已变化，请重新选择。")
         }
 
-        var values = try GuestShortcutArguments.read(parameters, fields: chosenAction.fields)
+        var values = try GuestShortcutArguments.mergeForAction(parameters, fields: chosenAction.fields)
 
         if promptMissing {
-            for field in chosenAction.fields where field.isRequired && values[field.id] == nil {
+            for field in chosenAction.fields where field.isRequired && field.kind.isEditable && values[field.id] == nil {
                 values[field.id] = try await GuestShortcutPromptHelper.requestFieldValue(
                     field,
                     textParam: $text,
                     integerParam: $integer,
                     decimalParam: $decimal,
+                    dateParam: $date,
                     choiceParam: $choice
                 )
             }

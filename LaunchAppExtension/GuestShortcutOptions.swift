@@ -138,7 +138,7 @@ struct GuestAppQuery: EntityStringQuery {
 
 @available(iOS 17.0, *)
 struct GuestActionOption: AppEntity {
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "操作"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "快捷指令"
     static let defaultQuery = DefaultGuestActionQuery()
 
     let id: String

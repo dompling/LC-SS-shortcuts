@@ -8,23 +8,37 @@ enum GuestShortcutPromptHelper {
         textParam: IntentParameter<String?>,
         integerParam: IntentParameter<Int?>,
         decimalParam: IntentParameter<Double?>,
+        dateParam: IntentParameter<Date?>,
         choiceParam: IntentParameter<String?>
     ) async throws -> Any {
         let prompt = IntentDialog("\(field.label)")
+        // Reason: a single slot serves every field of the same kind. Clearing it before
+        // each request forces a fresh prompt instead of reusing the previous answer.
         switch field.kind {
         case .text:
+            textParam.wrappedValue = nil
             return try await textParam.requestValue(prompt)
-        case .url:
+        case .url, .array, .entity:
+            textParam.wrappedValue = nil
             let raw = try await textParam.requestValue(prompt)
             return try GuestShortcutArguments.coerce(raw, for: field)
+        case .date:
+            dateParam.wrappedValue = nil
+            return try await dateParam.requestValue(prompt)
+        case .file:
+            throw ArgumentError(message: "「\(field.label)」是文件参数，请在「参数列表」中提供 Base64 内容。")
         case .integer:
+            integerParam.wrappedValue = nil
             return try await integerParam.requestValue(prompt)
         case .decimal:
+            decimalParam.wrappedValue = nil
             return try await decimalParam.requestValue(prompt)
         case .boolean:
+            choiceParam.wrappedValue = nil
             let answer = try await choiceParam.requestDisambiguation(among: ["是", "否"], dialog: prompt)
             return answer == "是"
         case .choice(let options):
+            choiceParam.wrappedValue = nil
             let labels = options.map { option in
                 options.filter { $0.label == option.label }.count > 1
                     ? "\(option.label)（\(option.id)）"
