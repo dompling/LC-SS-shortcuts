@@ -113,3 +113,16 @@
 - 校验：两个 IPA `codesign --verify --deep --strict` 通过；Mach-O 11/15 与预期一致；`__TEXT,__text` 与签名前逐二进制一致；entitlements 无未展开 `$()`、keychain 组 128 个；元数据确认「Guest App 快捷指令」标题与「日期（primitive 8）/参数列表（String 数组）/应用与快捷指令（实体）」、Merge 输入仍为 String 数组；SideStore 变体含 widget、SideStoreApp/OpenSSL/SideStoreSupport、ALTAppGroups、第三 URL scheme、`Open SideStore` 开关、`16SideStoreSupport…` 元数据修正。
 - `LCVersionInfo`：`Release (feat/dynamic-shortcut-bridge/0fbcaee+working-tree, 2026-11-30_17-43-47)`。
 - 取代 17:16 交付；旧目录仍保留。真机验证待做：日期选择器、文件参数（只能走 Base64）、实体按名称/编号解析。
+
+## 上游合并代价收缩（2026-11-30 20:30）
+
+- 目标：保留快捷指令全部功能，把修改上游文件的数量和行数压到最小；快捷指令不依赖多任务窗口。
+- 回退（恢复上游原文）：`MultitaskSupport/AppSceneViewController.h/.m`、`DecoratedAppSceneViewController.h/.m`、`MultitaskAppWindow.swift`、`LiveContainerSwiftUI/App/AppDelegate.swift`、`LiveContainerSwiftUI/Utilities/LCUtils.m`。副作用：多任务不再支持指定副本启动，但 4 参选择子恢复原签名，第三方 hook ABI 不再被破坏。
+- 拆分：把 scope 感知启动器从 `LaunchAppExtension/LaunchAppIntent.swift` 移到新文件 `LaunchAppExtension/GuestAppLauncher.swift`（含 `GuestShortcutLaunchError`）；上游 intent 文件恢复原文，不再冲突。`GuestShortcutBridge` 仍调用 `GuestAppLauncher.launch(url:)`。
+- 补丁面从 12 个上游文件、约 250 行降到 10 个、约 200 行，且最大的 183 行冲突源（LaunchAppIntent）消失。
+- 新增守卫脚本：
+  - `scripts/verify.sh`：231 项宿主测试 + `LaunchAppExtension`/`LiveContainer` 两个 scheme 的 iOS Debug 构建。
+  - `scripts/check-upstream.sh`：拉取 upstream、报告 ahead/behind、当前补丁面、`git merge-tree` 冲突预演（有冲突退出 1）。
+- 新增文档 `docs/UPSTREAM-MERGE.md`：原则、10 个文件改动说明、同步流程、冲突约定、发布校验清单。
+- 验证：`scripts/verify.sh` 全绿；`scripts/check-upstream.sh` 显示 upstream 基点为 `f7965ef…`、无冲突。
+- 未做：重新打包 IPA（宿主/扩展逻辑改动，需新一轮 Release 归档与签名验证）；真机 smoke。
