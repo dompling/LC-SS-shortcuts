@@ -150,3 +150,11 @@
 - 其它：`SetGuestArgumentIntent` 写入 trim 后的文本，日志只记 key/类型；`finalize` 默认值解析失败时 `NSLog` 记录 key（不含值）。
 - 测试：新增毫秒时间戳、数组 `null`、「日志不含明文」、响应缺二进制四条断言；`Tests/run-tests.sh` 113 + 62 + 12 + 28 = 215 全过；`scripts/verify.sh` 两 scheme 构建通过。
 - 未修（架构级）：请求/响应 HMAC 互信需要跨进程共享 secret，而同一 app group 内任何 guest 都可读落盘 secret，后台扫描路径也拿不到启动 URL 里的 nonce；需 keychain access group 或协议重设计。
+
+## 交付记录（2026-11-30 20:51，审查加固版）
+
+- 基于 `247fefe` 的干净工作树重新归档；`LCVersionInfo` = `Release (feat/dynamic-shortcut-bridge/247fefe, 2026-11-30_20-51-19)`。
+- 交付目录：`~/Library/Mobile Documents/com~apple~CloudDocs/LC-SS-shortcuts/2026-11-30_20-51-19_run-security-hardening/`，含 `LiveContainer.ipa`、`LiveContainer+SideStore.ipa`、`SHA256SUMS.txt`。
+- SHA256：`cf25f91759967ab8d7a263884f429fd38d99ee38045642bd485ff3aeeae0944b  LiveContainer.ipa`；`fbdc88f654c5e70bd3f87f74489cecc44bd2b36bc104452b8a788529973c729e  LiveContainer+SideStore.ipa`；`shasum -a 256 -c` 通过。
+- 校验：`scripts/verify.sh` 全绿（215 项测试 + 两 scheme 构建）；两个 IPA `codesign --verify --deep --strict` 通过；Mach-O 11/15；`__TEXT,__text` 签名前后一致；entitlements 无未展开变量、keychain 组 128；SideStore 变体内容与元数据 fixup 通过；快捷指令元数据只剩 `RunGuestActionIntent`（日期/参数列表/实体）、`SetGuestArgumentIntent` 与上游 `LaunchAppIntent`，合并动作已不存在。
+- 仍未做：真机运行验证（设备离线、本机无签名身份）；请求/响应 HMAC 互信（架构级，见上一节）。
