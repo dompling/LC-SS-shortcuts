@@ -4,7 +4,7 @@ import Foundation
 @available(iOS 17.0, *)
 struct SetGuestArgumentIntent: AppIntent {
     static let title: LocalizedStringResource = "Guest App 参数"
-    static let description = IntentDescription("为 Guest App 的一个快捷指令准备一个参数，例如搜索词、次数、网址、日期或列表。\n有固定选项时用「从列表选择」，文本、数字、网址、日期或列表用「直接填写」，两项只填一项。\n结果可以直接交给「Guest App 快捷指令」的「参数列表」，也可以作为「Guest App 合并参数」的一项。")
+    static let description = IntentDescription("为 Guest App 的一个快捷指令准备一个参数，例如搜索词、次数、网址、日期或列表。\n有固定选项时用「从列表选择」，文本、数字、网址、日期或列表用「直接填写」，两项只填一项。\n把结果交给「Guest App 快捷指令」的「参数列表」，每项填一个参数。")
     static let openAppWhenRun = false
 
     @Parameter(title: "应用")

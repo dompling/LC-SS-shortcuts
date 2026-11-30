@@ -10,7 +10,6 @@ target="$(uname -m)-apple-macos14.2"
 xcrun swiftc -parse-as-library -swift-version 5 -target "$target" \
     LaunchAppExtension/GuestShortcutCatalog.swift \
     LaunchAppExtension/GuestShortcutArguments.swift \
-    LaunchAppExtension/MergeGuestArgumentsIntent.swift \
     TweakLoader/ShortcutBridgeLogger.swift \
     Tests/GuestShortcutTests.swift \
     -o "$test_dir/guest-tests"

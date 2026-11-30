@@ -53,32 +53,8 @@ enum GuestShortcutArguments {
     }
 
     /// Combine parameter files in list order. The last value wins for duplicate keys.
-    static func mergeData(_ inputs: [Data]) throws -> [String: Any] {
-        guard !inputs.isEmpty else {
-            throw ArgumentError(message: "请至少添加一个「Guest App 参数」的结果。")
-        }
-        var merged: [String: Any] = [:]
-        for (index, data) in inputs.enumerated() {
-            guard var text = String(data: data, encoding: .utf8) else {
-                throw ArgumentError(message: "参数列表的第 \(index + 1) 项不是有效的文本，请选择前面「Guest App 参数」的结果。")
-            }
-            text = strippingLeadingBOM(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty,
-                  let normalized = text.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: normalized),
-                  let dictionary = object as? [String: Any] else {
-                throw ArgumentError(message: "参数列表的第 \(index + 1) 项不是有效的 JSON 词典，请选择前面「Guest App 参数」的结果。")
-            }
-            merged.merge(dictionary) { _, latest in latest }
-        }
-        return merged
-    }
 
     /// Combine text items produced by the Shortcuts list editor (one JSON dictionary per item).
-    static func mergeText(_ inputs: [String]) throws -> [String: Any] {
-        try mergeData(inputs.map { Data($0.utf8) })
-    }
 
     /// Validate and combine the parameter list of one action. Each item must contain fields of that action only.
     static func mergeForAction(_ inputs: [String]?, fields: [GuestShortcutField]) throws -> [String: Any] {

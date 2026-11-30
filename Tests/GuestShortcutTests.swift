@@ -42,10 +42,7 @@ struct GuestShortcutTests {
         try testRawResponsePassThrough()
         try testValueSerializerDialogAndCollections()
         try testEntityPropertiesPreserveValues()
-        try testMergeParameterFiles()
-        try testMergeTextItems()
         try testMergeForActionValidation()
-        try await testMergeIntentOutputRunsWithExistingArguments()
 
         print("GuestShortcutTests summary: \(passed) passed, \(failed) failed.")
         if failed > 0 {
@@ -572,54 +569,7 @@ struct GuestShortcutTests {
         expect(output?[0].keys.sorted() == ["id", "name", "note", "tags"], "entity output excludes property wrapper internals")
     }
 
-    static func testMergeParameterFiles() throws {
-        let inputs = [
-            Data("{\"message\":\"早安\",\"count\":2}".utf8),
-            Data("{\"enabled\":false,\"count\":0}".utf8),
-            Data("{\"mode\":\"strict\",\"endpoint\":\"https://example.com\"}".utf8)
-        ]
-        let merged = try GuestShortcutArguments.mergeData(inputs)
-        expect(merged["message"] as? String == "早安", "merge retains text from an earlier parameter file")
-        expect(merged["count"] as? Int == 0, "later parameter file overrides a duplicate key, including zero")
-        expect(merged["enabled"] as? Bool == false, "merge retains false as a boolean")
-        expect(merged["mode"] as? String == "strict", "merge retains a third parameter file")
-        expect(merged["endpoint"] as? String == "https://example.com", "merge retains URL text verbatim")
 
-        let single = try GuestShortcutArguments.mergeData([Data("{\"message\":\"single\"}".utf8)])
-        expect(single.count == 1 && single["message"] as? String == "single", "one parameter can be merged without filling unrelated defaults")
-        let unicode = try GuestShortcutArguments.mergeData([Data("\u{FEFF}{\"message\":\"a\u{FEFF}b\",\"note\":null}".utf8)])
-        expect(unicode["message"] as? String == "a\u{FEFF}b", "merge accepts UTF-8 BOM without altering text contents")
-        expect(unicode["note"] is NSNull, "merge preserves JSON null")
-
-        expectThrows(try GuestShortcutArguments.mergeData([]), containing: "至少添加一个", "empty merge input is rejected")
-        expectThrows(
-            try GuestShortcutArguments.mergeData([inputs[0], Data("not JSON".utf8)]),
-            containing: "第 2 项",
-            "invalid merge input identifies the failing row"
-        )
-        expectThrows(try GuestShortcutArguments.mergeData([Data("[1,2]".utf8)]), containing: "词典", "merge rejects non-dictionary JSON")
-    }
-
-    static func testMergeTextItems() throws {
-        let merged = try GuestShortcutArguments.mergeText([
-            "{\"message\":\"早安\",\"count\":2}",
-            "  {\"enabled\":false,\"count\":0}  ",
-            "\u{FEFF}{\"mode\":\"strict\",\"endpoint\":\"https://example.com\"}"
-        ])
-        expect(merged["message"] as? String == "早安", "text merge retains an earlier item")
-        expect(merged["count"] as? Int == 0, "text merge lets a later duplicate key win")
-        expect(merged["enabled"] as? Bool == false, "text merge preserves a boolean false")
-        expect(merged["mode"] as? String == "strict", "text merge accepts surrounding whitespace")
-        expect(merged["endpoint"] as? String == "https://example.com", "text merge keeps URL text verbatim")
-
-        let single = try GuestShortcutArguments.mergeText(["{\"message\":\"single\"}"])
-        expect(single.count == 1, "one text item merges without extra keys")
-
-        expectThrows(try GuestShortcutArguments.mergeText([]), containing: "至少添加一个", "empty text list is rejected")
-        expectThrows(try GuestShortcutArguments.mergeText(["not JSON"]), containing: "第 1 项", "invalid text item is rejected")
-        expectThrows(try GuestShortcutArguments.mergeText(["{}", "  "]), containing: "第 2 项", "blank text item is rejected")
-        expectThrows(try GuestShortcutArguments.mergeText(["[]"]), containing: "词典", "text merge rejects non-dictionary JSON")
-    }
 
     static func testMergeForActionValidation() throws {
         let fields = GuestShortcutCatalog.builtinTestApp().actions[0].fields
@@ -666,32 +616,4 @@ struct GuestShortcutTests {
         )
     }
 
-    static func testMergeIntentOutputRunsWithExistingArguments() async throws {
-        let intent = MergeGuestArgumentsIntent()
-        intent.parameters = [
-            #"{"message":"运行测试"}"#,
-            #"{"count":3}"#,
-            #"{"enabled":false}"#
-        ]
-        let result = try await intent.perform()
-        guard let text = result.value else {
-            expect(false, "merge intent returns JSON text")
-            return
-        }
-        let fields = GuestShortcutCatalog.builtinTestApp().actions[0].fields
-        let values = try GuestShortcutArguments.readText(text, fields: fields)
-        let resolved = try GuestShortcutArguments.finalize(values, fields: fields, checkRequired: true)
-        expect(resolved["message"] as? String == "运行测试", "merge output plugs into the existing execution parameter reader")
-        expect(resolved["count"] as? Int == 3, "merge intent includes a second selected parameter result")
-        expect(resolved["enabled"] as? Bool == false, "merge intent includes a third selected parameter result")
-        expect(resolved["mode"] as? String == "fast", "execution applies defaults after merging")
-
-        intent.parameters = []
-        do {
-            _ = try await intent.perform()
-            expect(false, "merge intent rejects an empty list")
-        } catch {
-            expect(error.localizedDescription.contains("至少添加一个"), "merge intent rejects an empty list")
-        }
-    }
 }
