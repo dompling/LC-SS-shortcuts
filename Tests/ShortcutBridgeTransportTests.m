@@ -44,6 +44,9 @@ int main(int argc, const char *argv[]) {
         expect(local.count == 1 && [local.firstObject.path isEqualToString:@"/tmp/private/Documents/Applications/Demo.app"], @"explicit private scope never falls back to shared app");
         expect(LCShortcutBridgeAppURLs(documents, sharedRoot, @"Demo.app", nil).count == 2, @"legacy launch retains private then shared lookup");
         expect(LCShortcutBridgeAppURLs(documents, sharedRoot, @"Demo.app", @"invalid").count == 0, @"unknown explicit scope fails closed");
+        expect(LCShortcutBridgeAppURLs(documents, sharedRoot, @"../..", nil).count == 0, @"path traversal rejected even without scope");
+        expect(LCShortcutBridgeAppURLs(documents, sharedRoot, @"..", @"shared").count == 0, @"dot-dot folder rejected with scope");
+        expect(LCShortcutBridgeAppURLs(documents, sharedRoot, @"Demo.app/x", nil).count == 0, @"nested folder rejected");
         NSURL *directory = [fm.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
         [fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
         NSMutableDictionary *value = request(@"A1-B2");

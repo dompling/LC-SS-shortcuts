@@ -18,7 +18,9 @@ static inline NSURL * _Nullable LCShortcutBridgeForwardURL(NSURL *url, NSString 
 
 static inline NSArray<NSURL *> *LCShortcutBridgeAppURLs(NSURL * _Nullable documents, NSURL *sharedRoot, NSString *folder, NSString * _Nullable scope) {
     if (scope && (![scope isEqualToString:@"private"] && ![scope isEqualToString:@"shared"])) return @[];
-    if (scope && (folder.length == 0 || ![folder.lastPathComponent isEqualToString:folder] || [folder isEqualToString:@".."] || [folder isEqualToString:@"."])) return @[];
+    // Reason: the folder comes from a URL query item. Validate it even when no
+    // scope was supplied, otherwise "../.." escapes Applications/.
+    if (folder.length == 0 || ![folder.lastPathComponent isEqualToString:folder] || [folder isEqualToString:@".."] || [folder isEqualToString:@"."]) return @[];
     NSMutableArray<NSURL *> *urls = [NSMutableArray array];
     if (documents && ![scope isEqualToString:@"shared"]) [urls addObject:[[documents URLByAppendingPathComponent:@"Applications"] URLByAppendingPathComponent:folder]];
     if (![scope isEqualToString:@"private"]) [urls addObject:[[sharedRoot URLByAppendingPathComponent:@"Applications"] URLByAppendingPathComponent:folder]];

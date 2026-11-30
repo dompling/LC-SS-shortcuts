@@ -126,3 +126,15 @@
 - 新增文档 `docs/UPSTREAM-MERGE.md`：原则、10 个文件改动说明、同步流程、冲突约定、发布校验清单。
 - 验证：`scripts/verify.sh` 全绿；`scripts/check-upstream.sh` 显示 upstream 基点为 `f7965ef…`、无冲突。
 - 未做：重新打包 IPA（宿主/扩展逻辑改动，需新一轮 Release 归档与签名验证）；真机 smoke。
+
+## 三维代码审查与「合并参数」动作移除（2026-11-30 20:47）
+
+- 审查方式：三个只读子审查，分别覆盖「正确性/边界」「安全/失败处理」「可维护性/上游合并成本」，均对照 `main` 基线阅读 diff。
+- 处理结论：
+  - 移除 `MergeGuestArgumentsIntent`（「Guest App 合并参数」）。Run 动作的「参数列表」已原生逐项合并，合并动作冗余；删除其文件、`Tests/run-tests.sh` 源列表、相关 3 个测试函数，以及仅供它使用的 `mergeData`/`mergeText` 与 22 项断言。`SetGuestArgumentIntent` 描述不再引用它。
+  - 修复 P1：勾选“缺少必填项时询问”后，日期槽返回原生 `Date`，`JSONSerialization` 遇到 `Date` 会抛 ObjC 异常（`try` 捕不到，扩展进程终止）。`GuestShortcutPromptHelper` 现在对日期返回值统一 `coerce` 成 ISO 8601 文本。
+  - 修复路径校验：`LCShortcutBridgeAppURLs` 的 folder 校验改为无条件（原先 scope 为 nil 时跳过，`bundle-name=../..` 可穿出 `Applications/`）；`GuestAppLauncher` 要求 `bundle-name`/`container-folder-name` 是单一路径组件；`LCBootstrap` 在把 container 名拼进 `Data/Application/` 前拒绝 `..`、`.` 与嵌套路径。
+  - 防御性修复：窄整型（Int8/16/32）注入改范围检查，避免 `NSNumber.int8Value` 静默截断；AppIntents 实际不允许声明这些参数类型，故无可触发路径。
+  - 文档修正：回退文件数按 7 个表述；`check-upstream.sh` 首次运行会添加 `upstream` 远端的副作用写明。
+- 验证：`Tests/run-tests.sh` 106+62+12+28 = 208 项全过；`scripts/verify.sh` 两 scheme 构建通过；Release appex 元数据只剩 `RunGuestActionIntent`、`SetGuestArgumentIntent`、上游 `LaunchAppIntent`。
+- 记录未修项（后续加固）：桥接请求/响应无 HMAC 互信（共享 app group 内可被同组 guest 篡改，架构级）；`open-url` 未限制 scheme；base64/响应体无大小上限；日志与快照明文记录参数值；`bundlePath` 仅前缀校验；实体多结果取第一个；书签解析失败不回退第二个候选。

@@ -24,7 +24,10 @@ enum GuestShortcutPromptHelper {
             return try GuestShortcutArguments.coerce(raw, for: field)
         case .date:
             dateParam.wrappedValue = nil
-            return try await dateParam.requestValue(prompt)
+            // Reason: the prompt hands back a native Date, which JSONSerialization cannot encode.
+            // Normalize it to the same ISO 8601 text the other date paths produce.
+            let date = try await dateParam.requestValue(prompt)
+            return try GuestShortcutArguments.coerce(date, for: field)
         case .file:
             throw ArgumentError(message: "「\(field.label)」是文件参数，请在「参数列表」中提供 Base64 内容。")
         case .integer:

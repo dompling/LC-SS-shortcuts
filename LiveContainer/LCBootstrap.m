@@ -403,6 +403,11 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     
     // find container in Info.plist
     NSString* dataUUID = selectedContainer;
+    // Reason: the container name arrives from a launch URL and is joined into
+    // Data/Application/<name>; reject path traversal before it becomes HOME.
+    if(dataUUID.length > 0 && (![dataUUID.lastPathComponent isEqualToString:dataUUID] || [dataUUID isEqualToString:@".."] || [dataUUID isEqualToString:@"."])) {
+        return @"Invalid container name";
+    }
     if(!dataUUID) {
         dataUUID = guestAppInfo[@"LCDataUUID"];
     }

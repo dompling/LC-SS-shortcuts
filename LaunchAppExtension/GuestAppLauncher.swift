@@ -142,6 +142,17 @@ enum GuestAppLauncher {
         guard let bundleId else {
             throw GuestShortcutLaunchError("启动链接缺少应用标识。")
         }
+        // Reason: bundle and container names are joined into paths downstream;
+        // reject anything that is not a single path component.
+        guard bundleId == (bundleId as NSString).lastPathComponent,
+              bundleId != ".", bundleId != ".." else {
+            throw GuestShortcutLaunchError("启动链接中的应用标识无效。")
+        }
+        if let containerName,
+           containerName != (containerName as NSString).lastPathComponent
+            || containerName == "." || containerName == ".." {
+            throw GuestShortcutLaunchError("启动链接中的应用存储位置无效。")
+        }
 
         if !Self.bookmarkResolved, let bookmarkData = lcSharedDefaults.data(forKey: "LCLaunchExtensionPrivateDocBookmark") {
             var isStale = false

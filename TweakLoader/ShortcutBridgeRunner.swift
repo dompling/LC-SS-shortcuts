@@ -381,6 +381,16 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         return "untouched"
     }
 
+    private static func exactInteger<T: FixedWidthInteger>(_ raw: Any, _ type: T.Type) -> T? {
+        if let number = raw as? NSNumber {
+            let value = number.doubleValue
+            guard value.isFinite, value == value.rounded(),
+                  value >= Double(T.min), value <= Double(T.max) else { return nil }
+            return T(exactly: Int64(value))
+        }
+        return (raw as? String).flatMap(T.init)
+    }
+
     private static func convertValue(_ raw: Any, to targetType: Any.Type) async -> Any? {
         if let optType = targetType as? any BridgeOptionalType.Type {
             guard let inner = await convertValue(raw, to: optType.wrappedType) else { return nil }
@@ -395,9 +405,11 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         }
         if targetType == Int.self { return (raw as? NSNumber)?.intValue ?? (raw as? String).flatMap(Int.init) }
         if targetType == Int64.self { return (raw as? NSNumber)?.int64Value ?? (raw as? String).flatMap(Int64.init) }
-        if targetType == Int32.self { return (raw as? NSNumber)?.int32Value ?? (raw as? String).flatMap(Int32.init) }
-        if targetType == Int16.self { return (raw as? NSNumber)?.int16Value ?? (raw as? String).flatMap(Int16.init) }
-        if targetType == Int8.self { return (raw as? NSNumber)?.int8Value ?? (raw as? String).flatMap(Int8.init) }
+        // Reason: NSNumber.int8Value/int16Value/int32Value truncate out-of-range input,
+        // silently corrupting the value the guest receives. Reject it instead.
+        if targetType == Int32.self { return exactInteger(raw, Int32.self) }
+        if targetType == Int16.self { return exactInteger(raw, Int16.self) }
+        if targetType == Int8.self { return exactInteger(raw, Int8.self) }
         if targetType == Double.self { return (raw as? NSNumber)?.doubleValue ?? (raw as? String).flatMap(Double.init) }
         if targetType == Decimal.self { return (raw as? NSNumber)?.decimalValue ?? (raw as? String).flatMap { Decimal(string: $0) } }
         if targetType == URL.self { return (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:)) }

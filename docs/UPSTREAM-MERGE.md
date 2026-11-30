@@ -24,9 +24,9 @@
 | `LiveContainerSwiftUI/Utilities/LCUtilsExtensions.swift` | JIT 接力时写 `LCLaunchExtensionBundleScope`（2 处共 2 行） | 换实例启用 JIT 时仍指向同一副本 | 低 |
 | `LiveContainerSwiftUI/Views/LCTabView.swift` | 首次进入时写 `LCShortcutLogDocBookmark`（4 行） | 扩展进程写 `ShortcutLogs` 需要目录书签 | 低 |
 
-已回退、不再出现在补丁面：
+已回退、不再出现在补丁面（共 7 个文件）：
 
-- 多任务 7 个文件（`AppSceneViewController`、`DecoratedAppSceneViewController`、`MultitaskAppWindow` 等）：快捷指令不使用多任务窗口；回退后旧的 4 参选择子恢复原签名，第三方 hook（微珠）的 ABI 不再被破坏。
+- `LiveContainerSwiftUI/MultitaskSupport/` 下 5 个：`AppSceneViewController.h/.m`、`DecoratedAppSceneViewController.h/.m`、`MultitaskAppWindow.swift`。快捷指令不使用多任务窗口；回退后旧的 4 参选择子恢复原签名，第三方 hook（微珠）的 ABI 不再被破坏。
 - `LiveContainerSwiftUI/App/AppDelegate.swift`、`LiveContainerSwiftUI/Utilities/LCUtils.m`：只服务于多任务 scope。
 - `LaunchAppExtension/LaunchAppIntent.swift`：恢复为上游原文；scope 感知的启动器位于 `GuestAppLauncher.swift`。
 
@@ -39,7 +39,7 @@ bash scripts/verify.sh        # 231 项宿主测试 + 扩展/宿主两个 scheme
 bash scripts/check-upstream.sh # 预检冲突与补丁面
 ```
 
-`scripts/check-upstream.sh` 会输出：
+`scripts/check-upstream.sh` 在首次运行时会自动添加名为 `upstream` 的远端（`https://github.com/LiveContainer/LiveContainer.git`），之后只做 fetch。输出包括：
 
 - `ahead/behind` 与上游待吸收提交数；
 - 我们当前修改的上游文件清单与总改动量；
