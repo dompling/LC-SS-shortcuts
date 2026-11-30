@@ -32,7 +32,7 @@
 @implementation AppSceneViewController
 
 
-- (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID scope:(NSString*)scope delegate:(id<AppSceneViewControllerDelegate>)delegate {
+- (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate {
     self = [super initWithNibName:nil bundle:nil];
     self.delegate = delegate;
     self.dataUUID = dataUUID;
@@ -65,8 +65,6 @@
         @"lcHomePath": NSHomeDirectory(),
     }.mutableCopy;
     
-    if (scope) userInfo[@"selectedAppScope"] = scope;
-
     NSString* launchAppUrlScheme = [NSUserDefaults.standardUserDefaults stringForKey:@"launchAppUrlScheme"];
     [NSUserDefaults.lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
     if(launchAppUrlScheme) {
@@ -79,7 +77,7 @@
         [bookmarks addObject:bookmarkData];
     } else {
         bool isSharedApp = false;
-        NSBundle* bundle = [LCSharedUtils findBundleWithBundleId:bundleId scope:scope isSharedAppOut:&isSharedApp];
+        NSBundle* bundle = [LCSharedUtils findBundleWithBundleId:bundleId isSharedAppOut:&isSharedApp];
         // when mutlitask with private app, we can restrict its sandbox to only its own container
         if (!isSharedApp) {
             NSURL *dataURL = [docURL URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", dataUUID]];

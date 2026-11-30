@@ -214,7 +214,7 @@ enum GuestShortcutBackgroundRunner {
         let reqUUID = await ext.beginRequest(withInputItems: [item])
         guard let reqUUID else {
             ext._kill(9)
-            throw LaunchAppExtensionError("LiveProcess 未返回有效请求标识")
+            throw GuestShortcutLaunchError("LiveProcess 未返回有效请求标识")
         }
 
         let pid = ext.pid(forRequestIdentifier: reqUUID)
@@ -254,6 +254,6 @@ enum GuestShortcutBackgroundRunner {
                 lastError = error
             }
         }
-        throw LaunchAppExtensionError("无法启动 LiveProcess 扩展：\(lastError?.localizedDescription ?? "未安装或未保留扩展")")
+        throw GuestShortcutLaunchError("无法启动 LiveProcess 扩展：\(lastError?.localizedDescription ?? "未安装或未保留扩展")")
     }
 }
