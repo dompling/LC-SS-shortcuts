@@ -176,3 +176,15 @@
 - SHA256：`65a365bfd828804da7e22828dc72becd557c0460a117c771486bff7c917caa9e  LiveContainer.ipa`；`b491aed98bc0195269af1955377d2846619e962fa92f1ed2d54246dc70ca92e6  LiveContainer+SideStore.ipa`；`shasum -a 256 -c` 通过。
 - 校验：`Tests/run-tests.sh` 113+62+12+28 = 215 全过；两个 IPA `codesign --verify --deep --strict` 通过；Mach-O base 12 / SideStore 16；`__TEXT,__text` 签名前后一致；entitlements 无未展开变量；`GuestWidget.appex` 元数据 `com.kdt.livecontainer.GuestWidget` + `com.apple.widgetkit-extension`；快捷指令元数据仍只有三个动作。
 - 已推送 `e79d958..270a2c1`。
+
+## Guest 小组件：正在播放镜像（2026-11-30 22:45）
+
+- 需求：用户希望小组件像 Spotify 自己的小组件那样显示并控制正在播放的内容。系统无法原样托管 Guest App 的 widget 扩展（扩展须在安装期由系统注册，且小组件进程与 Guest 数据/钥匙串隔离），因此改为「媒体镜像」：LC 自己的小组件显示并控制当前 Guest 的播放。
+- 实现：
+  - `LiveContainerSwiftUI/Utilities/NowPlayingMonitor.swift`：宿主每 2 秒轮询 `MPNowPlayingInfoCenter`（Guest 与宿主同进程），变化时把曲目/歌手/专辑/时长/进度/速率与封面 JPEG 写入 app group 的 `LiveContainer/NowPlaying.json`、`NowPlayingArtwork.jpg`，并 `WidgetCenter.reloadAllTimelines()`。
+  - `GuestWidget/PlaybackIntents.swift`：`AudioPlaybackIntent`（iOS 16+），同时编译进宿主与 widget target；用 `dlopen` 调私有 `MRMediaRemoteSendCommand`（toggle=2、next=4、previous=5）。编译进主 app 才能让按钮在宿主进程执行。
+  - `GuestWidget/GuestWidget.swift`：新增 now playing 模型与文件读取；small 为封面+标题+暂停键，medium/large 为封面卡片+控制；iOS 17+ 才显示 `Button(intent:)`，以下只显示信息；app group 读取增加 Debug 后缀候选（`group…SideStore.AAAAA11111`）。
+  - `LiveContainerSwiftUI/Views/AppList/LCAppListView.swift`：`onAppear` 调用 `NowPlayingMonitor.shared.start()`。
+  - `LiveContainer.xcodeproj/project.pbxproj`：`GuestWidget/PlaybackIntents.swift` 加入宿主 Sources（`AA…0E/0F`）。
+- 验证：`xcodebuild -scheme GuestWidget` 与 `-scheme LiveContainer`（Debug，generic iOS）均 `BUILD SUCCEEDED`；宿主 `Metadata.appintents` 含 `LiveContainer.GuestWidgetTogglePlaybackIntent`（`openAppWhenRun=false`、AudioStarting 协议），widget appex 元数据含 Toggle/Next/Previous 三个意图。
+- 限制：私有 MediaRemote 不可上架；真机未验证（设备离线、本机无签名身份）；封面与进度只在宿主进程存活时更新；未重新打包 IPA。

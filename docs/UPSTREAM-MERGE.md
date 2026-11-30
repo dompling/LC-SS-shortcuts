@@ -37,21 +37,23 @@
 
 | 位置 | 作用 |
 |---|---|
-| `GuestWidget/GuestWidget.swift` | 静态 WidgetKit 扩展；读取 app group 的 `LiveContainer/GuestWidgetApps.json`；`Link` 指向 `livecontainer://livecontainer-launch?bundle-name=…&bundle-scope=…&container-folder-name=…` |
+| `GuestWidget/GuestWidget.swift` | 静态 WidgetKit 扩展；读取 app group 的 `LiveContainer/GuestWidgetApps.json` 与 `LiveContainer/NowPlaying.json`；`Link` 指向 `livecontainer://livecontainer-launch?bundle-name=…&bundle-scope=…&container-folder-name=…`；有正在播放时显示专辑封面、曲目信息，iOS 17+ 显示播放/暂停与切歌按钮 |
 | `GuestWidget/Info.plist` | `NSExtensionPointIdentifier = com.apple.widgetkit-extension` |
 | `GuestWidget/GuestWidget.entitlements` | 两个 app group；application-identifier 固定为 `$(AppIdentifierPrefix)com.kdt.livecontainer.GuestWidget` |
 | `xcconfigs/GuestWidget.xcconfig` | `PRODUCT_BUNDLE_IDENTIFIER = $(LIVECONTAINER_BUNDLE_IDENTIFIER).GuestWidget` |
 | `LiveContainerSwiftUI/Utilities/GuestWidgetSync.swift` | 宿主列表变化时写快照并 `WidgetCenter.reloadAllTimelines()` |
+| `LiveContainerSwiftUI/Utilities/NowPlayingMonitor.swift` | 宿主内轮询 `MPNowPlayingInfoCenter`（guest 应用与宿主同进程），把当前曲目写进 app group 并刷新 widget |
+| `GuestWidget/PlaybackIntents.swift` | 编译进 app 与 widget 两个 target 的 `AudioPlaybackIntent`；用私有 `MediaRemote` 的 `MRMediaRemoteSendCommand` 控制正在播放的 guest 应用 |
 | `LiveContainerSwiftUI/Views/AppList/LCAppListView.swift` | `onAppear` 与 `.onChange(of: sharedModel.apps)` 调用 `GuestWidgetSync.update` |
 
-`project.pbxproj` 里新增的 13 个对象用 `AA00000000000000000000xx` 前缀（target `…03`、同步组 `…04`、异常集 `…05`、Sources/Frameworks/Resources `…06/07/08`、配置列表与 Debug/Release 配置 `…09/0A/0B`、依赖与代理 `…0C/0D`、产物与嵌入 `…02/01`），并挂到宿主 `Embed Foundation Extensions`。这段改动与上游无关，rebase 时保留即可；上游改 pbxproj 不在我们修改的上游源码文件清单内。
+`project.pbxproj` 里新增的 GuestWidget 对象用 `AA00000000000000000000xx` 前缀（target `…03`、同步组 `…04`、异常集 `…05`、Sources/Frameworks/Resources `…06/07/08`、配置列表与 Debug/Release 配置 `…09/0A/0B`、依赖与代理 `…0C/0D`、产物与嵌入 `…02/01`），并挂到宿主 `Embed Foundation Extensions`。这段改动与上游无关，rebase 时保留即可；上游改 pbxproj 不在我们修改的上游源码文件清单内。
 
 ## 同步流程
 
 ```sh
 git fetch upstream main
 git rebase upstream/main
-bash scripts/verify.sh        # 231 项宿主测试 + 扩展/宿主两个 scheme 构建
+bash scripts/verify.sh        # 215 项宿主测试 + 扩展/宿主两个 scheme 构建
 bash scripts/check-upstream.sh # 预检冲突与补丁面
 ```
 
@@ -75,6 +77,7 @@ bash scripts/check-upstream.sh # 预检冲突与补丁面
 - 上游的「Launch App」动作保持原样，不识别 `bundle-scope`；我们的三个「Guest App」动作走 `GuestAppLauncher`。
 - 多任务窗口不再支持“指定副本启动”（恢复上游行为），快捷指令功能不受影响。
 - `GuestAppLauncher.swift` 与上游 launcher 存在逻辑重复，这是为隔离上游改动有意为之。
+- 小组件的播放控制依赖私有 `MediaRemote`（`MRMediaRemoteSendCommand`），无法在 App Store 上架；iOS 17 以下只显示信息、不显示控制按钮。
 
 ## 发布校验清单
 

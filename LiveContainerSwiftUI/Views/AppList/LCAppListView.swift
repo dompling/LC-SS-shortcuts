@@ -489,6 +489,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     func onAppear() {
         GuestWidgetSync.update(apps: sharedModel.apps)
+        NowPlayingMonitor.shared.start()
         for app in sharedModel.apps {
             app.delegate = self
         }
