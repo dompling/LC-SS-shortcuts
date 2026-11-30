@@ -94,6 +94,8 @@ enum GuestAppLauncher {
         if normalizedLaunchScheme == "sidestore" {
             lcSharedDefaults.set("livecontainer", forKey: "LCLaunchExtensionScheme")
             lcSharedDefaults.set("builtinSideStore", forKey: "LCLaunchExtensionBundleID")
+            lcSharedDefaults.removeObject(forKey: "LCLaunchExtensionBundleScope")
+            lcSharedDefaults.removeObject(forKey: "LCLaunchExtensionContainerName")
             // Reason: Persist sidestore:// callback URL for cold launches read by LCBootstrap.m.
             lcSharedDefaults.set(launchURL.absoluteString, forKey: "LCLaunchExtensionLaunchURL")
             lcSharedDefaults.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
@@ -107,6 +109,7 @@ enum GuestAppLauncher {
 
         var bundleId: String?
         var containerName: String?
+        var bundleScope: String?
         var urlToOpen: String?
         var forceJIT = false
         guard var components = URLComponents(url: launchURL, resolvingAgainstBaseURL: false) else {
@@ -116,6 +119,11 @@ enum GuestAppLauncher {
         for queryItem in components.queryItems ?? [] {
             if queryItem.name == "bundle-name", let bundleId1 = queryItem.value {
                 bundleId = bundleId1
+            } else if queryItem.name == "bundle-scope", let scope = queryItem.value {
+                guard scope == "private" || scope == "shared" else {
+                    throw LaunchAppExtensionError("启动链接中的应用存储位置无效。")
+                }
+                bundleScope = scope
             } else if queryItem.name == "container-folder-name", let containerName1 = queryItem.value {
                 containerName = containerName1
             } else if queryItem.name == "jit", let forceJIT1 = queryItem.value {
@@ -151,8 +159,9 @@ enum GuestAppLauncher {
         }
 
         var isSharedApp = false
-        let appBundle = LCSharedUtils.findBundle(withBundleId: bundleId, isSharedAppOut: &isSharedApp)
+        let appBundle = LCSharedUtils.findBundle(withBundleId: bundleId, scope: bundleScope, isSharedAppOut: &isSharedApp)
         guard let appBundle else {
+            if bundleScope != nil { throw LaunchAppExtensionError("在指定存储位置找不到所选应用，请重新选择。") }
             try await openURL(launchOptions: ["url": launchURL])
             return
         }
@@ -201,6 +210,7 @@ enum GuestAppLauncher {
         if newLaunch && !forceJIT && !isHidden && !isLocked && !isJITNeeded {
             lcSharedDefaults.set(schemeToLaunch, forKey: "LCLaunchExtensionScheme")
             lcSharedDefaults.set(bundleId, forKey: "LCLaunchExtensionBundleID")
+            lcSharedDefaults.set(bundleScope, forKey: "LCLaunchExtensionBundleScope")
             lcSharedDefaults.set(containerName, forKey: "LCLaunchExtensionContainerName")
             lcSharedDefaults.set(urlToOpen, forKey: "LCLaunchExtensionLaunchURL")
             lcSharedDefaults.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
@@ -225,9 +235,9 @@ enum GuestAppLauncher {
 struct LaunchAppIntent: AppIntent {
     static let persistentIdentifier: String = "LaunchAppExtension"
     static var title: LocalizedStringResource { "启动应用" }
-    static var description: IntentDescription { "在 LiveContainer 中以普通模式启动应用。长按应用，从「添加到主屏幕」中复制启动链接。" }
+    static var description: IntentDescription { "打开 LiveContainer 中的应用。\n先在 LiveContainer 的应用列表中长按目标应用，进入「添加到主屏幕」并复制启动链接，再将链接粘贴到下方。\n如果要执行应用提供的快捷指令动作，请使用「运行应用动作」。" }
 
-    @Parameter(title: "启动链接")
+    @Parameter(title: "启动链接", description: "粘贴从 LiveContainer「添加到主屏幕」中复制的链接，不是应用的下载地址。")
     var launchURL: URL
 
     func perform() async throws -> some IntentResult {

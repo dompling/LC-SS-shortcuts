@@ -16,6 +16,7 @@ enum GuestShortcutBridge {
         parameters: [String: Any],
         launchAppIfNeeded: Bool
     ) async throws -> IntentFile? {
+        try Task.checkCancellation()
         if app.id == GuestShortcutCatalog.builtinTestAppID || action.id == GuestShortcutCatalog.builtinTestActionID {
             GuestShortcutLogger.log("RunAction", "执行内置测试动作: \(action.name) params=\(parameters)")
             GuestShortcutLogger.writeSnapshot([
@@ -50,9 +51,22 @@ enum GuestShortcutBridge {
         cleanupExpiredFiles(in: requestsDir)
         cleanupExpiredFiles(in: responsesDir)
 
-        let requestURL = requestsDir.appendingPathComponent("\(requestID).json")
-        let responseURL = responsesDir.appendingPathComponent("\(requestID).json")
-        let binaryURL = responsesDir.appendingPathComponent("\(requestID).bin")
+        guard let context = GuestShortcutBackgroundRunner.resolveAppContext(
+            for: app,
+            groupContainer: groupContainer,
+            sharedDefaults: UserDefaults(suiteName: appGroupID)
+        ) else {
+            throw ArgumentError(message: "无法确定所选应用的数据容器。请先打开 LiveContainer，并确认应用和数据容器仍然可用。")
+        }
+        defer { context.scopedDocURL?.stopAccessingSecurityScopedResource() }
+        guard !context.isLockedOrHidden else {
+            throw ArgumentError(message: "所选应用已隐藏或加锁，请先在 LiveContainer 中解锁后重新选择。")
+        }
+        let files = GuestShortcutRequestFiles(requestsDirectory: requestsDir, responsesDirectory: responsesDir, requestID: requestID)
+        let requestURL = files.requestURL
+        let responseURL = files.responseURL
+        let binaryURL = files.binaryURL
+        let forceForeground = launchAppIfNeeded || action.openAppWhenRun || app.id == GuestShortcutCatalog.sideStoreAppID
 
         var parameterTypes: [String: Any] = [:]
         for field in action.fields where parameters[field.id] != nil {
@@ -61,12 +75,17 @@ enum GuestShortcutBridge {
 
         let formatter = ISO8601DateFormatter()
         let requestPayload: [String: Any] = [
-            "version": 1,
+            "version": 2,
             "requestId": requestID,
             "appId": app.id,
             "appName": app.name,
             "bundleIdentifier": app.bundleIdentifier,
             "bundleFolderName": app.bundleFolderName,
+            "appScope": context.scope,
+            "containerPath": context.containerPath,
+            "containerName": context.containerName,
+            "requiresForeground": forceForeground,
+            "expiresAt": startTime.addingTimeInterval(maxResponseWaitSeconds * 2 + runningPokeWaitSeconds).timeIntervalSince1970,
             "actionId": action.id,
             "actionName": action.name,
             "bundlePath": action.bundlePath,
@@ -81,53 +100,49 @@ enum GuestShortcutBridge {
         ]
 
         let requestData = try JSONSerialization.data(withJSONObject: requestPayload, options: [.sortedKeys])
-        try requestData.write(to: requestURL, options: [.atomic])
-
         let callbackString = try makeGuestCallbackString(requestID: requestID)
-        let launchURL = try makeLaunchURL(for: app, requestID: requestID, callbackString: callbackString)
-        let forceForeground = launchAppIfNeeded || action.openAppWhenRun || app.id == GuestShortcutCatalog.sideStoreAppID
-
-        if !forceForeground {
-            if let bgOutcome = try await tryExecuteInBackground(
-                app: app,
-                action: action,
-                requestID: requestID,
-                callbackString: callbackString,
-                groupContainer: groupContainer,
-                appGroupID: appGroupID,
-                requestURL: requestURL,
-                responseURL: responseURL,
-                binaryURL: binaryURL,
-                startTime: startTime
-            ) {
-                return try bgOutcome.get()
+        let launchURL = try makeLaunchURL(for: app, context: context, requestID: requestID, callbackString: callbackString)
+        return try await files.run(requestData: requestData) {
+            if !forceForeground {
+                if let bgOutcome = try await tryExecuteInBackground(
+                    app: app,
+                    action: action,
+                    requestID: requestID,
+                    callbackString: callbackString,
+                    context: context,
+                    requestURL: requestURL,
+                    responseURL: responseURL,
+                    binaryURL: binaryURL,
+                    startTime: startTime
+                ) {
+                    return try bgOutcome.get()
+                }
             }
-        }
 
-        GuestShortcutLogger.log(
-            "RunAction",
-            "前台唤起目标应用 id=\(requestID) openAppWhenRun=\(action.openAppWhenRun) openInForeground=\(launchAppIfNeeded) url=\(launchURL.absoluteString)"
-        )
-        try await GuestAppLauncher.launch(url: launchURL)
-
-        if let outcome = try await waitForResponse(
-            timeout: maxResponseWaitSeconds,
-            responseURL: responseURL,
-            binaryURL: binaryURL
-        ) {
-            let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
-            cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
-            let output = try outcome.get()
             GuestShortcutLogger.log(
                 "RunAction",
-                "收到前台响应 id=\(requestID) 耗时=\(elapsedMs)ms outputBytes=\(output?.data.count ?? 0) filename=\(output?.filename ?? "nil(Void无返回值)")"
+                "前台唤起目标应用 id=\(requestID) openAppWhenRun=\(action.openAppWhenRun) openInForeground=\(launchAppIfNeeded) url=\(launchURL.absoluteString)"
             )
-            return output
-        }
+            try Task.checkCancellation()
+            try await GuestAppLauncher.launch(url: launchURL)
 
-        cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
-        GuestShortcutLogger.log("RunAction", "等待响应超时 id=\(requestID) app=\(app.name) action=\(action.name)")
-        throw ArgumentError(message: "等待「\(app.name)」返回「\(action.name)」结果超时（\(Int(maxResponseWaitSeconds)) 秒）。请检查应用是否禁用了 TweakLoader。")
+            if let outcome = try await waitForResponse(
+                timeout: maxResponseWaitSeconds,
+                responseURL: responseURL,
+                binaryURL: binaryURL
+            ) {
+                let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
+                let output = try outcome.get()
+                GuestShortcutLogger.log(
+                    "RunAction",
+                    "收到前台响应 id=\(requestID) 耗时=\(elapsedMs)ms outputBytes=\(output?.data.count ?? 0) filename=\(output?.filename ?? "nil(Void无返回值)")"
+                )
+                return output
+            }
+
+            GuestShortcutLogger.log("RunAction", "等待响应超时 id=\(requestID) app=\(app.name) action=\(action.name)")
+            throw ArgumentError(message: "等待「\(app.name)」返回「\(action.name)」结果超时（\(Int(maxResponseWaitSeconds)) 秒）。请检查应用是否禁用了 TweakLoader。")
+        }
     }
 
     /// Attempt silent execution via an active process or headless LiveProcess. Returns nil only when fallback to foreground is required.
@@ -136,25 +151,14 @@ enum GuestShortcutBridge {
         action: GuestShortcutCatalog.Action,
         requestID: String,
         callbackString: String,
-        groupContainer: URL,
-        appGroupID: String,
+        context: GuestShortcutBackgroundRunner.AppContext,
         requestURL: URL,
         responseURL: URL,
         binaryURL: URL,
         startTime: Date
     ) async throws -> Result<IntentFile?, ArgumentError>? {
-        let sharedDefaults = UserDefaults(suiteName: appGroupID)
-        guard let context = GuestShortcutBackgroundRunner.resolveAppContext(
-            for: app,
-            groupContainer: groupContainer,
-            sharedDefaults: sharedDefaults
-        ) else {
-            GuestShortcutLogger.log("RunAction", "未能读取应用容器书签（请先打开一次 LiveContainer），回退前台执行 id=\(requestID)")
-            return nil
-        }
-
+        try Task.checkCancellation()
         if let runningScheme = LCSharedUtils.getContainerUsingLCScheme(withFolderName: context.containerName) {
-            context.scopedDocURL?.stopAccessingSecurityScopedResource()
             GuestShortcutLogger.log("RunAction", "目标应用容器已在运行(\(runningScheme))，发送后台通知触发执行 id=\(requestID)")
             GuestShortcutBackgroundRunner.notifyRunningInstances()
             if let outcome = try await waitForResponse(
@@ -163,7 +167,6 @@ enum GuestShortcutBridge {
                 binaryURL: binaryURL
             ) {
                 let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
-                cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
                 GuestShortcutLogger.log("RunAction", "收到已运行实例后台响应 id=\(requestID) 耗时=\(elapsedMs)ms")
                 return outcome
             }
@@ -172,12 +175,12 @@ enum GuestShortcutBridge {
         }
 
         if context.isJITNeeded || context.isLockedOrHidden {
-            context.scopedDocURL?.stopAccessingSecurityScopedResource()
             GuestShortcutLogger.log("RunAction", "目标应用需要 JIT 或已加锁，回退前台唤起 id=\(requestID)")
             return nil
         }
 
         let session: GuestShortcutBackgroundRunner.Session
+        try Task.checkCancellation()
         do {
             session = try await GuestShortcutBackgroundRunner.startLiveProcess(
                 app: app,
@@ -185,6 +188,10 @@ enum GuestShortcutBridge {
                 context: context
             )
         } catch {
+            try Task.checkCancellation()
+            if FileManager.default.fileExists(atPath: requestURL.deletingPathExtension().appendingPathExtension("claim").path) {
+                throw ArgumentError(message: "应用已接收动作请求，但后台连接已断开。为避免重复执行，本次不会自动重试。")
+            }
             GuestShortcutLogger.log("RunAction", "LiveProcess 启动失败(\(error.localizedDescription))，回退前台唤起 id=\(requestID)")
             return nil
         }
@@ -195,7 +202,6 @@ enum GuestShortcutBridge {
             if let outcome = try GuestShortcutResponseDecoder.decode(responseURL: responseURL, binaryURL: binaryURL) {
                 let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
                 session.stop()
-                cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
                 GuestShortcutLogger.log("RunAction", "收到 LiveProcess 后台静默响应 id=\(requestID) 耗时=\(elapsedMs)ms")
                 return outcome
             }
@@ -203,9 +209,11 @@ enum GuestShortcutBridge {
                 if let finalCheck = try GuestShortcutResponseDecoder.decode(responseURL: responseURL, binaryURL: binaryURL) {
                     let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
                     session.stop()
-                    cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
                     GuestShortcutLogger.log("RunAction", "收到 LiveProcess 退出前响应 id=\(requestID) 耗时=\(elapsedMs)ms")
                     return finalCheck
+                }
+                if FileManager.default.fileExists(atPath: requestURL.deletingPathExtension().appendingPathExtension("claim").path) {
+                    throw ArgumentError(message: "应用已开始执行动作，但后台进程提前结束。为避免重复执行，本次不会自动重试。")
                 }
                 GuestShortcutLogger.log("RunAction", "LiveProcess 提前终止(\(termReason))，回退前台唤起 id=\(requestID)")
                 return nil
@@ -213,7 +221,6 @@ enum GuestShortcutBridge {
             try await Task.sleep(nanoseconds: pollIntervalNanoseconds)
         }
 
-        cleanupBridgeFiles(requestURL: requestURL, responseURL: responseURL, binaryURL: binaryURL)
         GuestShortcutLogger.log("RunAction", "LiveProcess 后台等待响应超时 id=\(requestID)")
         throw ArgumentError(message: "等待「\(app.name)」在后台返回「\(action.name)」结果超时（\(Int(maxResponseWaitSeconds)) 秒）。")
     }
@@ -246,6 +253,7 @@ enum GuestShortcutBridge {
 
     private static func makeLaunchURL(
         for app: GuestShortcutCatalog.App,
+        context: GuestShortcutBackgroundRunner.AppContext,
         requestID: String,
         callbackString: String
     ) throws -> URL {
@@ -266,6 +274,8 @@ enum GuestShortcutBridge {
         launchComponents.host = "livecontainer-launch"
         launchComponents.queryItems = [
             URLQueryItem(name: "bundle-name", value: app.bundleFolderName),
+            URLQueryItem(name: "bundle-scope", value: context.scope),
+            URLQueryItem(name: "container-folder-name", value: context.containerName),
             URLQueryItem(name: "open-url", value: encodedCallback)
         ]
         guard let launchURL = launchComponents.url else {
@@ -292,9 +302,4 @@ enum GuestShortcutBridge {
         }
     }
 
-    private static func cleanupBridgeFiles(requestURL: URL, responseURL: URL, binaryURL: URL) {
-        try? FileManager.default.removeItem(at: requestURL)
-        try? FileManager.default.removeItem(at: responseURL)
-        try? FileManager.default.removeItem(at: binaryURL)
-    }
 }

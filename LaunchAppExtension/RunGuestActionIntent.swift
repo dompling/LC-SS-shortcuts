@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @available(iOS 17.0, *)
 struct RunGuestActionIntent: AppIntent {
     static let title: LocalizedStringResource = "运行应用动作"
-    static let description = IntentDescription("在所选 LiveContainer 应用或内置组件中执行快捷指令动作，并将目标应用的原始返回结果（文本、文件、图片、词典或无返回）原样透传给快捷指令。")
+    static let description = IntentDescription("执行所选应用提供的快捷指令动作。\n需要填写参数时，可先添加「设置应用动作参数」或「准备应用动作参数」，再把它的输出选为本操作的「参数」。不需要参数时留空即可。\n应用返回的文本、图片或文件可交给后续操作使用；词典或列表会以 JSON 文件返回。有些动作只执行任务，不返回内容。")
     static let openAppWhenRun = false
 
     @Parameter(title: "应用")
@@ -16,21 +16,21 @@ struct RunGuestActionIntent: AppIntent {
 
     @Parameter(
         title: "参数",
-        description: "可连线系统「词典」、「设置应用动作参数」或「准备应用动作参数」的输出。",
+        description: "选择前面「设置应用动作参数」「准备应用动作参数」或系统「词典」操作的输出。使用词典时，键名请按参数列表中显示的「词典键名」填写。没有要传入的参数时留空。",
         supportedTypeIdentifiers: ["public.json", "public.plain-text"]
     )
     var parameters: IntentFile?
 
     @Parameter(
-        title: "缺参时询问",
-        description: "开启后，若必填参数缺失会在运行时按类型弹窗询问；关闭则在后台静默校验。",
+        title: "运行时补填必填参数",
+        description: "开启后，运行快捷指令时会询问尚未填写的必填参数。关闭后，缺少必填参数会报错并停止，不会弹窗询问。",
         default: false
     )
     var promptMissing: Bool
 
     @Parameter(
-        title: "前台打开应用",
-        description: "开启时会切到目标应用前台界面执行；关闭时优先通过 LiveProcess 在后台静默执行并返回结果（动作本身要求打开界面的除外）。",
+        title: "在前台运行",
+        description: "开启后会打开目标应用再执行。关闭后先尝试在后台执行；若后台无法启动或动作要求显示界面，仍会打开应用。内置 SideStore 的动作会打开 SideStore。",
         default: false
     )
     var launchAppIfNeeded: Bool

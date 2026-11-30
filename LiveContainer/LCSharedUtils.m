@@ -1,4 +1,5 @@
 #import "LCSharedUtils.h"
+#import "../TweakLoader/ShortcutBridgeTransport.h"
 #import "FoundationPrivate.h"
 #import "UIKitPrivate.h"
 #import "utils.h"
@@ -175,9 +176,12 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     NSString* launchBundleId = nil;
     NSString* openUrl = nil;
     NSString* containerFolderName = nil;
+    NSString* bundleScope = nil;
     for (NSURLQueryItem* queryItem in components.queryItems) {
         if ([queryItem.name isEqualToString:@"bundle-name"]) {
             launchBundleId = queryItem.value;
+        } else if ([queryItem.name isEqualToString:@"bundle-scope"]) {
+            bundleScope = queryItem.value;
         } else if ([queryItem.name isEqualToString:@"open-url"]){
             NSData *decodedData = [[NSData alloc] initWithBase64EncodedString:queryItem.value options:0];
             openUrl = [[NSString alloc] initWithData:decodedData encoding:NSUTF8StringEncoding];
@@ -193,8 +197,9 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
         // Attempt to restart LiveContainer with the selected guest app
         [lcUserDefaults setObject:launchBundleId forKey:@"selected"];
         [lcUserDefaults setObject:containerFolderName forKey:@"selectedContainer"];
+        [lcUserDefaults setObject:bundleScope forKey:@"selectedAppScope"];
         bool isSharedApp = false;
-        NSBundle *appBundle = [self findBundleWithBundleId:launchBundleId isSharedAppOut:&isSharedApp];
+        NSBundle *appBundle = [self findBundleWithBundleId:launchBundleId scope:bundleScope isSharedAppOut:&isSharedApp];
         NSDictionary *appInfo = [NSDictionary dictionaryWithContentsOfFile:
             [appBundle.bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]];
         NSUInteger classicMode = [appInfo[@"classicMode"] boolValue]
@@ -337,31 +342,22 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 }
 
 + (NSBundle*)findBundleWithBundleId:(NSString*)bundleId isSharedAppOut:(bool*)isSharedAppOut {
-    NSString *docPath = [NSString stringWithFormat:@"%s/Documents", getenv("LC_HOME_PATH")];
-    
-    NSURL *appGroupFolder = nil;
-    
-    NSString *bundlePath = [NSString stringWithFormat:@"%@/Applications/%@", docPath, bundleId];
-    NSBundle *appBundle;
-    if([NSFileManager.defaultManager fileExistsAtPath:bundlePath]) {
-        appBundle = [[NSBundle alloc] initWithPath:bundlePath];
-    }
+    return [self findBundleWithBundleId:bundleId scope:nil isSharedAppOut:isSharedAppOut];
+}
 
-    // not found locally, let's look for the app in shared folder
-    if (!appBundle) {
-        appGroupFolder = [[LCSharedUtils appGroupPath] URLByAppendingPathComponent:@"LiveContainer"];
-        
-        bundlePath = [NSString stringWithFormat:@"%@/Applications/%@", appGroupFolder.path, bundleId];
-        if([NSFileManager.defaultManager fileExistsAtPath:bundlePath]) {
-            appBundle = [[NSBundle alloc] initWithPath:bundlePath];
-        }
-        if(appBundle) {
-            *isSharedAppOut = true;
-        }
-    } else {
-        *isSharedAppOut = false;
++ (NSBundle*)findBundleWithBundleId:(NSString*)bundleId scope:(NSString*)scope isSharedAppOut:(bool*)isSharedAppOut {
+    const char *home = getenv("LC_HOME_PATH");
+    NSURL *documents = home ? [[NSURL fileURLWithPath:@(home)] URLByAppendingPathComponent:@"Documents"] : nil;
+    NSURL *sharedRoot = [[LCSharedUtils appGroupPath] URLByAppendingPathComponent:@"LiveContainer"];
+    NSURL *sharedApp = [[sharedRoot URLByAppendingPathComponent:@"Applications"] URLByAppendingPathComponent:bundleId];
+    for (NSURL *url in LCShortcutBridgeAppURLs(documents, sharedRoot, bundleId, scope)) {
+        if (![NSFileManager.defaultManager fileExistsAtPath:url.path]) continue;
+        NSBundle *bundle = [NSBundle bundleWithURL:url];
+        if (!bundle) continue;
+        *isSharedAppOut = [url isEqual:sharedApp];
+        return bundle;
     }
-    return appBundle;
+    return nil;
 }
 
 // This method is here for backward compatability, preferences is direcrly saved to app's preference folder.

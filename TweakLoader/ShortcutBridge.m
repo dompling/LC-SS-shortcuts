@@ -1,44 +1,48 @@
 #import "ShortcutBridge.h"
 #import "ShortcutBridgePrivate.h"
+#import "ShortcutBridgeTransport.h"
 #import "../LiveContainer/utils.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <dlfcn.h>
 #import <objc/message.h>
-#import <os/lock.h>
 
-static os_unfair_lock gBridgeLock = OS_UNFAIR_LOCK_INIT;
-static NSMutableSet<NSString *> *gHandledRequests = nil;
-
-static BOOL LCIsSafeRequestIdentifier(NSString * _Nullable requestId) {
-    if (requestId.length == 0 || requestId.length > 128) return NO;
-    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF-_"];
-    return [requestId rangeOfCharacterFromSet:[allowed invertedSet]].location == NSNotFound;
+static NSDictionary *LCCurrentBridgeIdentity(void) {
+    return @{
+        @"bundleIdentifier": NSBundle.mainBundle.bundleIdentifier ?: @"",
+        @"bundleFolderName": NSUserDefaults.isSideStore ? @"builtinSideStore" : NSBundle.mainBundle.bundleURL.lastPathComponent,
+        @"appScope": NSUserDefaults.isSideStore ? @"builtin" : (NSUserDefaults.isSharedApp ? @"shared" : @"private"),
+        @"containerPath": getenv("HOME") ? @(getenv("HOME")) : @""
+    };
 }
 
-static NSString * _Nullable LCExtractRequestId(NSURL * _Nullable url) {
-    if (!LCShortcutBridgeIsBridgeURL(url)) return nil;
-    NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
-    for (NSURLQueryItem *item in components.queryItems) {
-        if ([item.name isEqualToString:@"requestId"] && LCIsSafeRequestIdentifier(item.value)) {
-            return item.value;
-        }
+@interface LCShortcutBridgeRequestRouter : NSObject
++ (NSArray<NSURL *> *)pendingRequestURLs;
+@end
+
+@implementation LCShortcutBridgeRequestRouter
++ (NSArray<NSURL *> *)pendingRequestURLs {
+    NSString *groupPath = NSUserDefaults.lcAppGroupPath;
+    if (groupPath.length == 0) return @[];
+    NSURL *root = [NSURL fileURLWithPath:[groupPath stringByAppendingPathComponent:@"LiveContainer/ShortcutBridge"]];
+    NSURL *requests = [root URLByAppendingPathComponent:@"requests"];
+    NSURL *responses = [root URLByAppendingPathComponent:@"responses"];
+    NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:requests includingPropertiesForKeys:nil options:0 error:nil];
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    NSDictionary *identity = LCCurrentBridgeIdentity();
+    for (NSURL *file in files) {
+        if (![file.pathExtension isEqualToString:@"json"]) continue;
+        NSDictionary *request = LCShortcutBridgePendingRequest(file, identity, NSDate.date);
+        if (!request || [request[@"requiresForeground"] boolValue]) continue;
+        NSURL *response = [responses URLByAppendingPathComponent:file.lastPathComponent];
+        if ([NSFileManager.defaultManager fileExistsAtPath:response.path]) continue;
+        NSURL *url = [NSURL URLWithString:[@"livecontainer-shortcut://execute?requestId=" stringByAppendingString:request[@"requestId"]]];
+        if (url) [urls addObject:url];
     }
-    return nil;
+    return urls;
 }
-
-static BOOL LCMarkRequestHandledOnce(NSString *requestId) {
-    os_unfair_lock_lock(&gBridgeLock);
-    if (!gHandledRequests) gHandledRequests = [NSMutableSet new];
-    BOOL alreadyHandled = [gHandledRequests containsObject:requestId];
-    if (!alreadyHandled) {
-        if (gHandledRequests.count >= 256) [gHandledRequests removeAllObjects];
-        [gHandledRequests addObject:requestId];
-    }
-    os_unfair_lock_unlock(&gBridgeLock);
-    return !alreadyHandled;
-}
+@end
 
 static void LCWriteBridgeEnvelope(NSString *responsesDir, NSString *requestId, NSDictionary *envelope) {
     [NSUserDefaults.standardUserDefaults synchronize];
@@ -382,17 +386,8 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
     NSString *responsesDir = [bridgeRoot stringByAppendingPathComponent:@"responses"];
     NSString *requestPath = [requestsDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.json", requestId]];
 
-    NSData *requestData = [NSData dataWithContentsOfFile:requestPath];
-    if (!requestData) {
-        LCWriteBridgeFailure(responsesDir, requestId, @"找不到对应的动作请求文件。");
-        return;
-    }
-
-    NSDictionary *request = [NSJSONSerialization JSONObjectWithData:requestData options:0 error:nil];
-    if (![request isKindOfClass:NSDictionary.class]) {
-        LCWriteBridgeFailure(responsesDir, requestId, @"动作请求文件格式无效。");
-        return;
-    }
+    NSDictionary *request = LCShortcutBridgeClaimRequest([NSURL fileURLWithPath:requestPath], LCCurrentBridgeIdentity(), NSDate.date);
+    if (!request) return;
 
     NSString *intentId = [request[@"intentIdentifier"] isKindOfClass:NSString.class] ? request[@"intentIdentifier"] : @"";
     NSString *bundlePath = [request[@"bundlePath"] isKindOfClass:NSString.class] ? request[@"bundlePath"] : @"";
@@ -409,6 +404,9 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
         LCWriteBridgeFailure(responsesDir, requestId, @"该动作位于独立扩展进程（PlugIns），暂不支持由宿主应用进程代执行。");
         return;
     }
+
+    // Cancellation can arrive while loading a guest framework after the claim.
+    if (!LCShortcutBridgePendingRequest([NSURL fileURLWithPath:requestPath], LCCurrentBridgeIdentity(), NSDate.date)) return;
 
     // Reason: Primary execution resolves the Swift AppIntent type directly in-process without querying linkd
     // (which only indexes LiveContainer's host bundle and rejects guest app intents with ActionNotFound).
@@ -468,10 +466,21 @@ BOOL LCShortcutBridgeIsBridgeURL(NSURL * _Nullable url) {
            ([scheme isEqualToString:@"sidestore"] && [host isEqualToString:@"shortcut-bridge"]);
 }
 
+static NSDictionary *LCPendingBridgeRequestForURL(NSURL *url) {
+    NSString *groupPath = NSUserDefaults.lcAppGroupPath;
+    if (groupPath.length == 0) return nil;
+    NSURL *requestsDirectory = [NSURL fileURLWithPath:[groupPath stringByAppendingPathComponent:@"LiveContainer/ShortcutBridge/requests"]];
+    return LCShortcutBridgeRequestForURL(url, requestsDirectory, LCCurrentBridgeIdentity(), NSDate.date);
+}
+
+BOOL LCShortcutBridgeCanHandleURL(NSURL * _Nullable url) {
+    return LCPendingBridgeRequestForURL(url) != nil;
+}
+
 BOOL LCShortcutBridgeHandleURL(NSURL * _Nullable url) {
-    NSString *requestId = LCExtractRequestId(url);
-    if (!requestId) return NO;
-    if (!LCMarkRequestHandledOnce(requestId)) return YES;
+    NSDictionary *request = LCPendingBridgeRequestForURL(url);
+    if (!request) return NO;
+    NSString *requestId = request[@"requestId"];
     if (@available(iOS 16.0, *)) {
         Class loggerCls = NSClassFromString(@"LCShortcutBridgeGuestLogger");
         if (loggerCls && [loggerCls respondsToSelector:@selector(logStage:message:)]) {

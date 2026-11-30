@@ -26,9 +26,9 @@ struct GuestShortcutCatalog {
 
         var parameterGuide: String {
             let paramsPart = fields.isEmpty
-                ? "无参数"
-                : fields.map { $0.isRequired ? "\($0.label)*" : $0.label }.joined(separator: "、")
-            let outputPart = hasDeclaredOutput ? "有返回值" : "无返回值"
+                ? "无需填写参数"
+                : fields.map { $0.isRequired ? "\($0.label)（必填）" : $0.label }.joined(separator: "、")
+            let outputPart = hasDeclaredOutput ? "有返回结果" : "无返回值（可能有提示）"
             return "\(paramsPart) · \(outputPart)"
         }
     }
@@ -292,7 +292,7 @@ struct GuestShortcutCatalog {
             label: (Title?, String) -> String
         ) -> (GuestShortcutField.Kind, GuestShortcutField.RuntimeValueSpec) {
             if (dynamicOptionsSupport ?? 0) > 0 || valueType?.entity != nil {
-                return (.unavailable("需要应用在运行时提供动态候选项"), .unsupported)
+                return (.unavailable("选项需由应用提供，暂不能在这里填写"), .unsupported)
             }
             if let enumID = valueType?.linkEnumeration?.wrapper.identifier {
                 let choices = enums.first { $0.identifier == enumID }?.cases.compactMap { item -> GuestShortcutField.Choice? in
@@ -303,7 +303,7 @@ struct GuestShortcutCatalog {
                     )
                 } ?? []
                 if choices.isEmpty {
-                    return (.unavailable("未声明枚举候选项"), .unsupported)
+                    return (.unavailable("应用未提供可选项目，暂不能在这里填写"), .unsupported)
                 }
                 return (.choice(choices), .enumeration(enumID))
             }
@@ -311,7 +311,7 @@ struct GuestShortcutCatalog {
                 return (.text, .searchCriteria)
             }
             guard let typeID = valueType?.primitive?.wrapper.typeIdentifier else {
-                return (.unavailable("此参数类型需要应用内交互支持"), .unsupported)
+                return (.unavailable("需要在应用内填写，暂不能在这里传入"), .unsupported)
             }
             switch typeID {
             case 0, 12: return (.text, .primitive(typeID))
@@ -319,7 +319,7 @@ struct GuestShortcutCatalog {
             case 2, 3, 4, 5, 6: return (.integer, .primitive(typeID))
             case 7: return (.decimal, .primitive(7))
             case 11: return (.url, .primitive(11))
-            default: return (.unavailable("此参数类型需要应用内交互支持"), .unsupported)
+            default: return (.unavailable("需要在应用内填写，暂不能在这里传入"), .unsupported)
             }
         }
     }

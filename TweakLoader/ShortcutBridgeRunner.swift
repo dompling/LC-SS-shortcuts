@@ -2,12 +2,84 @@ import AppIntents
 import CoreFoundation
 import Foundation
 import UniformTypeIdentifiers
-import os
 
 private protocol BridgeOptionalType {
     static var nilValue: Self { get }
     static var wrappedType: Any.Type { get }
     static func wrapValue(_ value: Any) -> Self?
+}
+
+@available(iOS 16.0, *)
+private protocol BridgeResultContainer {
+    var bridgeDialog: IntentDialog? { get }
+    var bridgeOpensIntent: (any AppIntent)? { get }
+}
+
+@available(iOS 16.0, *)
+extension IntentResultContainer: BridgeResultContainer {
+    fileprivate var bridgeDialog: IntentDialog? { dialog }
+
+    fileprivate var bridgeOpensIntent: (any AppIntent)? {
+        if let intent = opensIntent { return intent }
+        // iOS 18.2's type-erased factory stores the intent outside the public generic slot.
+        return Mirror(reflecting: self).children.first { $0.label == "anyOpensIntent" }
+            .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) } as? any AppIntent
+    }
+}
+
+@available(iOS 16.0, *)
+private protocol BridgeAppDependency {
+    func resolveForBridge() async throws
+}
+
+@available(iOS 16.0, *)
+extension AppDependency: BridgeAppDependency {
+    fileprivate func resolveForBridge() async throws {
+        let mirror = Mirror(reflecting: self)
+        guard let key = mirror.children.first(where: { $0.label == "key" })?.value as? AnyHashable,
+              let manager = mirror.children.first(where: { $0.label == "manager" })?.value as? AppDependencyManager else {
+            throw Self.bridgeError("当前系统不支持读取此动作的依赖配置。")
+        }
+
+        // AppDependency has no public async resolver. Inspect only this wrapper's registration,
+        // then use the public setter; never mutate the manager's private cache or lock storage.
+        var providers: [Int: Any]?
+        for first in Mirror(reflecting: manager).children {
+            for second in Mirror(reflecting: first.value).children {
+                for third in Mirror(reflecting: second.value).children {
+                    if let entries = third.value as? [Int: Any] { providers = entries }
+                }
+            }
+        }
+        guard let providers else {
+            throw Self.bridgeError("当前系统不支持初始化此动作的依赖。")
+        }
+        if let entry = providers[key.hashValue] {
+            guard let providerField = Mirror(reflecting: entry).children.first(where: { $0.label == "provider" }) else {
+                throw Self.bridgeError("当前系统的动作依赖格式不受支持。")
+            }
+            guard let rawProvider = ShortcutBridgeValueSerializer.unwrapOptional(providerField.value) else {
+                return // A synchronous registration or a value already cached by the public setter.
+            }
+            guard let provider = rawProvider as? (@Sendable () async throws -> Any) else {
+                throw Self.bridgeError("无法读取此动作的异步依赖提供器。")
+            }
+            guard let resolved = try await provider() as? Value else {
+                throw Self.bridgeError("动作依赖的返回类型不匹配：\(Value.self)。")
+            }
+            wrappedValue = resolved
+        } else if let rawDefault = mirror.children.first(where: { $0.label == "defaultValueProvider" })
+            .flatMap({ ShortcutBridgeValueSerializer.unwrapOptional($0.value) }),
+                  let defaultProvider = rawDefault as? (() async throws -> Value) {
+            wrappedValue = try await defaultProvider()
+        } else {
+            throw Self.bridgeError("动作所需的依赖尚未注册：\(key)。")
+        }
+    }
+
+    private static func bridgeError(_ message: String) -> NSError {
+        NSError(domain: "ShortcutBridge", code: 4, userInfo: [NSLocalizedDescriptionKey: message])
+    }
 }
 
 extension Optional: BridgeOptionalType {
@@ -73,11 +145,9 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         Task { @MainActor in
             let startTime = Date()
             do {
-                let warmedCount = try await warmAppDependencies()
                 let (finalResult, injectedSummary) = try await instantiateAndPerform(
                     intentType,
-                    parameters: rawParams,
-                    depth: 0
+                    parameters: rawParams
                 )
                 let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
                 let resultSummary = writeSuccessEnvelope(
@@ -87,7 +157,7 @@ public final class ShortcutBridgeDirectRunner: NSObject {
                 )
                 ShortcutBridgeGuestLogger.log(
                     "DirectRunner",
-                    "执行成功 id=\(requestId) 耗时=\(elapsedMs)ms warmedDeps=\(warmedCount) injected=\(injectedSummary) returnContainer=\(type(of: finalResult)) output=\(resultSummary)"
+                    "执行成功 id=\(requestId) 耗时=\(elapsedMs)ms injected=\(injectedSummary) returnContainer=\(type(of: finalResult)) output=\(resultSummary)"
                 )
                 ShortcutBridgeGuestLogger.writeSnapshot([
                     "requestId": requestId,
@@ -198,52 +268,13 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         }
     }
 
-    // MARK: - @Dependency Initialization
-
-    private static func warmAppDependencies() async throws -> Int {
-        var warmed = 0
-        for c1 in Mirror(reflecting: AppDependencyManager.shared).children {
-            for c2 in Mirror(reflecting: c1.value).children {
-                for c3 in Mirror(reflecting: c2.value).children {
-                    guard let dict = c3.value as? [Int: Any] else { continue }
-                    for (_, dpVal) in dict {
-                        let dpMirror = Mirror(reflecting: dpVal)
-                        let rawProv = dpMirror.children.first { $0.label == "provider" }
-                            .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) }
-                        guard let prov = rawProv as? (@Sendable () async throws -> Any),
-                              let lockVal = dpMirror.children.first(where: { $0.label == "cachedValue" })?.value,
-                              let buf = Mirror(reflecting: lockVal).children.first?.value as? ManagedBuffer<Any?, os_unfair_lock_s> else {
-                            continue
-                        }
-                        let alreadyCached = buf.withUnsafeMutablePointers { headerPtr, lockPtr -> Bool in
-                            os_unfair_lock_lock(lockPtr)
-                            defer { os_unfair_lock_unlock(lockPtr) }
-                            return headerPtr.pointee != nil
-                        }
-                        if !alreadyCached {
-                            let resolved = try await prov()
-                            buf.withUnsafeMutablePointers { headerPtr, lockPtr in
-                                os_unfair_lock_lock(lockPtr)
-                                if headerPtr.pointee == nil { headerPtr.pointee = resolved }
-                                os_unfair_lock_unlock(lockPtr)
-                            }
-                            warmed += 1
-                        }
-                    }
-                }
-            }
-        }
-        return warmed
-    }
-
     // MARK: - Parameter Injection & Execution
 
     @MainActor
     private static func instantiateAndPerform(
         _ intentType: any AppIntent.Type,
-        parameters: [String: Any],
-        depth: Int
-    ) async throws -> (Any, [String: String]) {
+        parameters: [String: Any]
+    ) async throws -> (any IntentResult, [String: String]) {
         let intent = intentType.init()
         var injectedSummary: [String: String] = [:]
         for child in Mirror(reflecting: intent).children {
@@ -255,30 +286,43 @@ public final class ShortcutBridgeDirectRunner: NSObject {
             let status = try populateParameter(paramBox, key: key, rawValue: parameters[key])
             injectedSummary[key] = status
         }
-        let result = try await intent.perform()
-
-        if depth < 3 {
-            let resMirror = Mirror(reflecting: result)
-            let hasValue = resMirror.children.first { $0.label == "value" }
-                .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) } != nil
-            if !hasValue {
-                for label in ["opensIntent", "anyOpensIntent"] {
-                    if let nextRaw = resMirror.children.first(where: { $0.label == label })
-                        .flatMap({ ShortcutBridgeValueSerializer.unwrapOptional($0.value) }),
-                       let nextIntent = nextRaw as? any AppIntent {
-                        ShortcutBridgeGuestLogger.log("DirectRunner", "触发链式 opensIntent: \(type(of: nextIntent))")
-                        let chainedRes = try await performChainedIntent(nextIntent)
-                        return (chainedRes, injectedSummary)
-                    }
-                }
-            }
-        }
-        return (result, injectedSummary)
+        return (try await performIntent(intent, depth: 0), injectedSummary)
     }
 
     @MainActor
-    private static func performChainedIntent(_ intent: any AppIntent) async throws -> Any {
-        try await intent.perform()
+    private static func performIntent(_ intent: any AppIntent, depth: Int) async throws -> any IntentResult {
+        var dependencyMirror: Mirror? = Mirror(reflecting: intent)
+        while let mirror = dependencyMirror {
+            for child in mirror.children {
+                if let dependency = child.value as? any BridgeAppDependency {
+                    try await dependency.resolveForBridge()
+                }
+            }
+            dependencyMirror = mirror.superclassMirror
+        }
+        let result = try await intent.perform()
+        let nextIntent: (any AppIntent)?
+        if let container = result as? any BridgeResultContainer {
+            nextIntent = container.bridgeOpensIntent
+        } else {
+            // Preserve support for custom results with stored fields. The marker protocols
+            // do not expose public getters for arbitrary computed dialog/opensIntent values.
+            nextIntent = ["opensIntent", "anyOpensIntent"].lazy.compactMap { label in
+                Mirror(reflecting: result).children.first { $0.label == label }
+                    .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) } as? any AppIntent
+            }.first
+        }
+        if let nextIntent {
+            guard depth < 3 else {
+                throw NSError(domain: "ShortcutBridge", code: 3,
+                              userInfo: [NSLocalizedDescriptionKey: "后续动作超过执行上限，可能存在循环调用。"])
+            }
+            ShortcutBridgeGuestLogger.log("DirectRunner", "触发后续动作: \(type(of: nextIntent))")
+            let chainedResult = try await performIntent(nextIntent, depth: depth + 1)
+            if ShortcutBridgeValueSerializer.unwrapOptional(result.value as Any) != nil { return result }
+            return chainedResult
+        }
+        return result
     }
 
     private static func populateParameter<P: AnyIntentValue>(
@@ -351,12 +395,11 @@ public final class ShortcutBridgeDirectRunner: NSObject {
 
     // MARK: - Verbatim Output Serialization
 
-    private static func writeSuccessEnvelope(from result: Any, responsesDir: String, requestId: String) -> String {
-        let resMirror = Mirror(reflecting: result)
-        let rawValue = resMirror.children.first { $0.label == "value" }
-            .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) }
-        let rawDialog = resMirror.children.first { $0.label == "dialog" }
-            .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) }
+    private static func writeSuccessEnvelope(from result: any IntentResult, responsesDir: String, requestId: String) -> String {
+        let rawValue = ShortcutBridgeValueSerializer.unwrapOptional(result.value as Any)
+        let rawDialog = (result as? any BridgeResultContainer)?.bridgeDialog
+            ?? Mirror(reflecting: result).children.first { $0.label == "dialog" }
+                .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) } as? IntentDialog
 
         if let file = rawValue as? IntentFile {
             let binURL = URL(fileURLWithPath: responsesDir).appendingPathComponent("\(requestId).bin")

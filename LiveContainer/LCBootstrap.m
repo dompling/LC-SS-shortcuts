@@ -329,7 +329,7 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     return nil;
 }
 
-static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[]) {
+static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, NSString *selectedScope, int argc, char *argv[]) {
     NSString *appError = nil;
     if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
         sleep(100);
@@ -357,7 +357,11 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     
     NSString *bundlePath = 0;
     if(!isSideStore) {
-        bundlePath = [NSString stringWithFormat:@"%@/Applications/%@", docPath, selectedApp];
+        bool shared = false;
+        NSBundle *selectedBundle = [LCSharedUtils findBundleWithBundleId:selectedApp scope:selectedScope isSharedAppOut:&shared];
+        bundlePath = selectedBundle.bundlePath;
+        isSharedBundle = shared;
+        if (shared) appGroupFolder = [LCSharedUtils.appGroupPath URLByAppendingPathComponent:@"LiveContainer"];
     } else if (isLiveProcess) {
         bundlePath = [[NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Frameworks/SideStoreApp.framework"] path];
     } else {
@@ -367,15 +371,6 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     guestAppInfo = [NSDictionary dictionaryWithContentsOfFile:[NSString stringWithFormat:@"%@/LCAppInfo.plist", bundlePath]];
 
-    // not found locally, let's look for the app in shared folder
-    if(!guestAppInfo) {
-        NSURL *appGroupPath = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[LCSharedUtils appGroupID]];
-        appGroupFolder = [appGroupPath URLByAppendingPathComponent:@"LiveContainer"];
-        bundlePath = [NSString stringWithFormat:@"%@/Applications/%@", appGroupFolder.path, selectedApp];
-        guestAppInfo = [NSDictionary dictionaryWithContentsOfFile:[NSString stringWithFormat:@"%@/LCAppInfo.plist", bundlePath]];
-        isSharedBundle = true;
-    }
-    
     if(!guestAppInfo) {
         return @"App bundle not found! Unable to read LCAppInfo.plist.";
     }
@@ -762,6 +757,8 @@ int LiveContainerMain(int argc, char *argv[]) {
 
     NSString *selectedApp = [lcUserDefaults stringForKey:@"selected"];
     NSString *selectedContainer = [lcUserDefaults stringForKey:@"selectedContainer"];
+    NSString *selectedScope = selectedApp ? [lcUserDefaults stringForKey:@"selectedAppScope"] : nil;
+    [lcUserDefaults removeObjectForKey:@"selectedAppScope"];
     NSString *launchUrl = nil;
     do {
         if(selectedApp) {
@@ -779,9 +776,11 @@ int LiveContainerMain(int argc, char *argv[]) {
         
         selectedApp = selectedAppFromLaunchExtension;
         selectedContainer = [lcSharedDefaults stringForKey:@"LCLaunchExtensionContainerName"];
+        selectedScope = [lcSharedDefaults stringForKey:@"LCLaunchExtensionBundleScope"];
         launchUrl = [lcSharedDefaults stringForKey:@"LCLaunchExtensionLaunchURL"];
         
         [lcSharedDefaults removeObjectForKey:@"LCLaunchExtensionBundleID"];
+        [lcSharedDefaults removeObjectForKey:@"LCLaunchExtensionBundleScope"];
         if (selectedContainer) [lcSharedDefaults removeObjectForKey:@"LCLaunchExtensionContainerName"];
         if (launchUrl) [lcSharedDefaults removeObjectForKey:@"LCLaunchExtensionLaunchURL"];
     } while (0);
@@ -837,7 +836,14 @@ int LiveContainerMain(int argc, char *argv[]) {
     }
     
     if(selectedApp && !isSideStore && !selectedContainer) {
-        selectedContainer = [LCSharedUtils findDefaultContainerWithBundleId:selectedApp];
+        if (selectedScope) {
+            bool shared = false;
+            NSBundle *bundle = [LCSharedUtils findBundleWithBundleId:selectedApp scope:selectedScope isSharedAppOut:&shared];
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[bundle.bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]];
+            selectedContainer = info[@"LCDataUUID"];
+        } else {
+            selectedContainer = [LCSharedUtils findDefaultContainerWithBundleId:selectedApp];
+        }
     }
     NSString* runningLC = [LCSharedUtils getContainerUsingLCSchemeWithFolderName:selectedContainer];
     // if another instance is running, we just switch to that one, these should be called after uiapplication initialized
@@ -862,25 +868,20 @@ int LiveContainerMain(int argc, char *argv[]) {
                 urlStr = [NSString stringWithFormat:@"%@://livecontainer-launch?bundle-name=%@", runningLC, selectedAppBackUp];
             }
             
-            NSURL* url = [NSURL URLWithString:urlStr];
+            NSURLComponents *launchComponents = [NSURLComponents componentsWithString:urlStr];
+            if (selectedScope) {
+                launchComponents.queryItems = [(launchComponents.queryItems ?: @[]) arrayByAddingObject:[NSURLQueryItem queryItemWithName:@"bundle-scope" value:selectedScope]];
+            }
+            if (launchUrl) {
+                NSString *encodedURL = [[launchUrl dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+                launchComponents.queryItems = [(launchComponents.queryItems ?: @[]) arrayByAddingObject:[NSURLQueryItem queryItemWithName:@"open-url" value:encodedURL]];
+            }
+            NSURL* url = launchComponents.URL;
             if([[NSClassFromString(@"UIApplication") sharedApplication] canOpenURL:url]){
                 [[NSClassFromString(@"UIApplication") sharedApplication] openURL:url options:@{} completionHandler:nil];
                 
-                NSString *launchUrl = [lcUserDefaults stringForKey:@"launchAppUrlScheme"];
-                // also pass url scheme to another lc
-                if(launchUrl) {
-                    [lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
+                [lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
 
-                    // Base64 encode the data
-                    NSData *data = [launchUrl dataUsingEncoding:NSUTF8StringEncoding];
-                    NSString *encodedUrl = [data base64EncodedStringWithOptions:0];
-                    
-                    NSString* finalUrl = [NSString stringWithFormat:@"%@://open-url?url=%@", runningLC, encodedUrl];
-                    NSURL* url = [NSURL URLWithString: finalUrl];
-                    
-                    [[NSClassFromString(@"UIApplication") sharedApplication] openURL:url options:@{} completionHandler:nil];
-
-                }
             }
         });
 
@@ -893,7 +894,7 @@ int LiveContainerMain(int argc, char *argv[]) {
             lcLaunchURL = launchUrl;
             [lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
         }
-        NSString *appError = invokeAppMain(selectedApp, selectedContainer, argc, argv);
+        NSString *appError = invokeAppMain(selectedApp, selectedContainer, selectedScope, argc, argv);
         if (appError) {
             if(isLiveProcess) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{

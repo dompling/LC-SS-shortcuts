@@ -982,14 +982,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    func launchAppWithBundleId(bundleId : String, container : String?, urlStr: String? = nil, forceJIT: Bool? = nil) async {
+    func launchAppWithBundleId(bundleId : String, container : String?, urlStr: String? = nil, forceJIT: Bool? = nil, scope: String? = nil) async {
         if bundleId == "" {
+            return
+        }
+        guard scope == nil || scope == "private" || scope == "shared" else {
+            errorInfo = "启动链接中的应用存储位置无效。"
+            errorShow = true
             return
         }
         var appFound : LCAppModel? = nil
         var isFoundAppLocked = false
         for app in sharedModel.apps {
-            if app.appInfo.relativeBundlePath == bundleId {
+            if app.appInfo.relativeBundlePath == bundleId && (scope == nil || app.appInfo.isShared == (scope == "shared")) {
                 appFound = app
                 if app.appInfo.isLocked {
                     isFoundAppLocked = true
@@ -999,7 +1004,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         if appFound == nil && !LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
             for app in sharedModel.hiddenApps {
-                if app.appInfo.relativeBundlePath == bundleId {
+                if app.appInfo.relativeBundlePath == bundleId && (scope == nil || app.appInfo.isShared == (scope == "shared")) {
                     appFound = app
                     isFoundAppLocked = true
                     break
@@ -1072,6 +1077,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         guard let result = await jitAlert.open(), result else {
             UserDefaults.standard.removeObject(forKey: "selected")
+            UserDefaults.standard.removeObject(forKey: "selectedAppScope")
             enableJITTask.cancel()
             return
         }
@@ -1188,11 +1194,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             if let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                 var bundleId : String? = nil
                 var containerName : String? = nil
+                var bundleScope: String? = nil
                 var forceJIT: Bool? = nil
                 var urlStr: String? = nil
                 for queryItem in components.queryItems ?? [] {
                     if queryItem.name == "bundle-name", let bundleId1 = queryItem.value {
                         bundleId = bundleId1
+                    } else if queryItem.name == "bundle-scope" {
+                        bundleScope = queryItem.value
                     } else if queryItem.name == "container-folder-name", let containerName1 = queryItem.value {
                         containerName = containerName1
                     } else if queryItem.name == "jit", let forceJIT1 = queryItem.value {
@@ -1209,7 +1218,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
                 if let bundleId, bundleId != "ui"{
-                    Task { await launchAppWithBundleId(bundleId: bundleId, container: containerName, urlStr: urlStr, forceJIT: forceJIT) }
+                    Task { await launchAppWithBundleId(bundleId: bundleId, container: containerName, urlStr: urlStr, forceJIT: forceJIT, scope: bundleScope) }
                 }
             }
         } else if url.host == "install" {

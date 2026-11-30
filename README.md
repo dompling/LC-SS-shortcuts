@@ -118,6 +118,14 @@ Download [OpenSSL xcframework](https://github.com/krzyzanowskim/OpenSSL/releases
 
 Open Xcode, edit `DEVELOPMENT_TEAM[config=Debug]` in `xcconfigs/Global.xcconfig` to your team id and compile.
 
+### Shortcut regression tests
+
+On macOS 14.2 or later with Xcode selected, run `bash Tests/run-tests.sh`.
+This runs the parameter/catalog, output serialization, AppIntent execution,
+and request routing/concurrency regressions without signing or a device.
+Actual foreground/background app launches and security-scoped access still
+need verification on an iOS device.
+
 ## Project structure
 ### Main executable
 - Core of LiveContainer

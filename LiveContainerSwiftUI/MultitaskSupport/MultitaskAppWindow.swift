@@ -11,11 +11,13 @@ struct MultitaskAppInfo {
     var displayName: String
     var dataUUID: String
     var bundleId: String
+    var scope: String?
     
-    init(displayName: String, dataUUID: String, bundleId: String) {
+    init(displayName: String, dataUUID: String, bundleId: String, scope: String?) {
         self.displayName = displayName
         self.dataUUID = dataUUID
         self.bundleId = bundleId
+        self.scope = scope
     }
 }
 
@@ -24,10 +26,10 @@ struct MultitaskAppInfo {
     @Environment(\.openWindow) static var openWindow
     static var appDict: [String: MultitaskAppInfo] = [:]
     
-    @objc class func openAppWindow(displayName: String, dataUUID: String, bundleId: String, pidCallback: ((NSNumber, Error?) -> Void)?) {
+    @objc class func openAppWindow(displayName: String, dataUUID: String, bundleId: String, scope: String?, pidCallback: ((NSNumber, Error?) -> Void)?) {
         DataManager.shared.model.enableMultipleWindow = true
         DataManager.shared.model.pidCallback = pidCallback
-        appDict[dataUUID] = MultitaskAppInfo(displayName: displayName, dataUUID: dataUUID, bundleId: bundleId)
+        appDict[dataUUID] = MultitaskAppInfo(displayName: displayName, dataUUID: dataUUID, bundleId: bundleId, scope: scope)
         openWindow(id: "appView", value: dataUUID)
     }
     
@@ -47,6 +49,7 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     @Binding var show: Bool
     let bundleId: String
     let dataUUID: String
+    let scope: String?
     let initSize: CGSize
     let onAppInitialize: (Int32, Error?) -> Void
     
@@ -106,7 +109,7 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     }
     
     func makeUIViewController(context: Context) -> UIViewController {
-        return AppSceneViewController(bundleId: bundleId, dataUUID: dataUUID, delegate: context.coordinator)
+        return AppSceneViewController(bundleId: bundleId, dataUUID: dataUUID, scope: scope, delegate: context.coordinator)
     }
     
     func updateUIViewController(_ vc: UIViewController, context _: Context) {
@@ -142,7 +145,7 @@ struct MultitaskAppWindow: View {
         let isVirtualWindowMode = multitaskMode == .virtualWindow
         if show, let appInfo {
             GeometryReader { geometry in
-                AppSceneViewSwiftUI(show: $show, bundleId: appInfo.bundleId, dataUUID: appInfo.dataUUID, initSize: geometry.size,
+                AppSceneViewSwiftUI(show: $show, bundleId: appInfo.bundleId, dataUUID: appInfo.dataUUID, scope: appInfo.scope, initSize: geometry.size,
                                     onAppInitialize: { pid, error in
                     DispatchQueue.main.async {
                         if error == nil {

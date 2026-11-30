@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @available(iOS 17.0, *)
 struct PrepareGuestArgumentsIntent: AppIntent {
     static let title: LocalizedStringResource = "准备应用动作参数"
-    static let description = IntentDescription("交互式读取所选动作声明的参数。仅弹窗询问勾选的项目，结果可直接连线给「运行应用动作」或「从输入中获取词典」。")
+    static let description = IntentDescription("让使用者在运行快捷指令时填写参数。\n先选择应用、动作和要询问的参数。运行时会逐项询问；「已有参数」中已经填写的项目不会重复询问。未选择的项目不会询问。\n本操作只收集参数，不执行应用动作。接着添加「运行应用动作」，并将本操作的输出选为它的「参数」。")
     static let openAppWhenRun = false
 
     @Parameter(title: "应用")
@@ -16,12 +16,16 @@ struct PrepareGuestArgumentsIntent: AppIntent {
 
     @Parameter(
         title: "已有参数",
-        description: "可接上一步的词典或 JSON 文件。键名使用动作声明的参数标识。",
+        description: "可选。选择前一步输出的参数或系统「词典」的输出，保留已填内容，只询问尚未填写的项目。使用词典时，键名请按参数列表中的「词典键名」填写。",
         supportedTypeIdentifiers: ["public.json", "public.plain-text"]
     )
     var supplied: IntentFile?
 
-    @Parameter(title: "要填写的参数", optionsProvider: PrepareFieldOptionsProvider())
+    @Parameter(
+        title: "运行时要询问的参数",
+        description: "勾选运行时需要使用者填写的项目。留空则不询问，只输出已有参数。",
+        optionsProvider: PrepareFieldOptionsProvider()
+    )
     var fields: [GuestFieldOption]?
 
     // Runtime resolution slots named dynamically after the prompted guest field.

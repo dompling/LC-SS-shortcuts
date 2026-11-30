@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @available(iOS 17.0, *)
 struct SetGuestArgumentIntent: AppIntent {
     static let title: LocalizedStringResource = "设置应用动作参数"
-    static let description = IntentDescription("静默无弹窗为所选应用动作设置单个参数，支持直接下拉选择枚举和布尔开关，无需手写 JSON。可连续串联多个步骤后传给「运行应用动作」。")
+    static let description = IntentDescription("在编辑快捷指令时填好一个参数，或使用前面操作的结果作为参数值。\n先选择应用、动作和参数。对于选项或是/否开关，填写「选项值」；对于文本、数字或网址，填写「参数值」。两项只填一项。\n需要填写多个参数时，可连续添加本操作，并将上一步的输出选为下一步的「已有参数」。最后添加「运行应用动作」，将合并后的输出选为它的「参数」。本操作只填写参数，不执行应用动作。")
     static let openAppWhenRun = false
 
     @Parameter(title: "应用")
@@ -19,20 +19,20 @@ struct SetGuestArgumentIntent: AppIntent {
 
     @Parameter(
         title: "选项值",
-        description: "当所选参数为枚举选项或布尔开关时，可直接在此下拉选择。",
+        description: "参数是固定选项或是/否开关时，在这里选择，并将「参数值」留空。",
         query: SetParamChoiceQuery()
     )
     var choice: GuestChoiceOption?
 
     @Parameter(
         title: "参数值",
-        description: "文本、整数、数字或网址直接填写，或连线快捷指令魔法变量。"
+        description: "参数是文本、整数、数字或网址时，在这里填写，也可选择前面操作的结果作为变量。填写后请将「选项值」留空。"
     )
     var value: String?
 
     @Parameter(
         title: "已有参数",
-        description: "可连线上一步「设置应用动作参数」或系统「词典」的输出以合并多个参数。",
+        description: "可选。选择上一步填写的参数或系统「词典」的输出。本次填写的参数会合并进去；同名参数会被本次的值覆盖。请使用同一应用、同一动作的参数。",
         supportedTypeIdentifiers: ["public.json", "public.plain-text"]
     )
     var supplied: IntentFile?

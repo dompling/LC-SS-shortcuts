@@ -5,6 +5,7 @@
 #import <LocalAuthentication/LocalAuthentication.h>
 #import "Localization.h"
 #import "ShortcutBridge.h"
+#import "ShortcutBridgeTransport.h"
 
 UIInterfaceOrientation LCOrientationLock = UIInterfaceOrientationUnknown;
 NSMutableArray<NSString*>* LCSupportedUrlSchemes = nil;
@@ -309,13 +310,21 @@ void handleLiveContainerLaunch(NSString* bundleName, NSString* containerFolderNa
             if([runningLC hasSuffix:@"liveprocess"]) {
                 runningLC = runningLC.stringByDeletingPathExtension;
             }
-            NSString* urlStr = [NSString stringWithFormat:@"%@://livecontainer-launch?bundle-name=%@&container-folder-name=%@", runningLC, bundleName, containerFolderName];
-            [UIApplication.sharedApplication openURL:[NSURL URLWithString:urlStr] options:@{} completionHandler:nil];
+            NSURL *forwardedURL = LCShortcutBridgeForwardURL(url, runningLC);
+            if ([forwardedURL isEqual:url]) {
+                LCShowAppNotFoundAlert(bundleName);
+                return;
+            }
+            [UIApplication.sharedApplication openURL:forwardedURL options:@{} completionHandler:nil];
             return;
         }
         
+        NSString *scope = nil;
+        for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
+            if ([item.name isEqualToString:@"bundle-scope"]) scope = item.value;
+        }
         bool isSharedApp = false;
-        NSBundle* bundle = [NSClassFromString(@"LCSharedUtils") findBundleWithBundleId: bundleName isSharedAppOut:&isSharedApp];
+        NSBundle* bundle = [NSClassFromString(@"LCSharedUtils") findBundleWithBundleId:bundleName scope:scope isSharedAppOut:&isSharedApp];
         NSDictionary* lcAppInfo;
         if(bundle) {
             lcAppInfo = [NSDictionary dictionaryWithContentsOfURL:[bundle URLForResource:@"LCAppInfo" withExtension:@"plist"]];
@@ -448,10 +457,13 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         NSString* bundleName = nil;
         NSString* openUrl = nil;
         NSString* containerFolderName = nil;
+        NSString* bundleScope = nil;
         NSURLComponents* components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
         for (NSURLQueryItem* queryItem in components.queryItems) {
             if ([queryItem.name isEqualToString:@"bundle-name"]) {
                 bundleName = queryItem.value;
+            } else if ([queryItem.name isEqualToString:@"bundle-scope"]) {
+                bundleScope = queryItem.value;
             } else if ([queryItem.name isEqualToString:@"open-url"]) {
                 NSData *decodedData = [[NSData alloc] initWithBase64EncodedString:queryItem.value options:0];
                 openUrl = [[NSString alloc] initWithData:decodedData encoding:NSUTF8StringEncoding];
@@ -466,12 +478,24 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
             return LCControlAppURLHandlingStop;
         }
         
+        NSURL *callbackURL = openUrl ? [NSURL URLWithString:openUrl] : nil;
+        if (LCShortcutBridgeCanHandleURL(callbackURL) && LCShortcutBridgeHandleURL(callbackURL)) {
+            return LCControlAppURLHandlingStop;
+        }
         NSString* containerId = [NSString stringWithUTF8String:getenv("HOME")].lastPathComponent;
         if(!containerFolderName) {
-            containerFolderName = findDefaultContainerWithBundleId(bundleName);
+            if (bundleScope) {
+                bool shared = false;
+                NSBundle *bundle = [NSClassFromString(@"LCSharedUtils") findBundleWithBundleId:bundleName scope:bundleScope isSharedAppOut:&shared];
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[bundle.bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]];
+                containerFolderName = info[@"LCDataUUID"];
+            } else {
+                containerFolderName = findDefaultContainerWithBundleId(bundleName);
+            }
         }
+        BOOL scopeMatches = !bundleScope || [bundleScope isEqualToString:(NSUserDefaults.isSharedApp ? @"shared" : @"private")];
         // current bundlename and container folder name matches OR sidestore is running and we are launching builtinSideStore
-        if (([bundleName isEqualToString:NSBundle.mainBundle.bundlePath.lastPathComponent] && [containerId isEqualToString:containerFolderName]) ||
+        if ((scopeMatches && [bundleName isEqualToString:NSBundle.mainBundle.bundlePath.lastPathComponent] && [containerId isEqualToString:containerFolderName]) ||
             (NSUserDefaults.isSideStore && [bundleName isEqualToString:@"builtinSideStore"])) {
             if(openUrl) {
                 NSURL *candidateURL = [NSURL URLWithString:openUrl];

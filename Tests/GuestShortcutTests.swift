@@ -38,6 +38,7 @@ struct GuestShortcutTests {
         try testCoercionAndRequiredFailureCases()
         try testRawResponsePassThrough()
         try testValueSerializerDialogAndCollections()
+        try testEntityPropertiesPreserveValues()
 
         print("GuestShortcutTests summary: \(passed) passed, \(failed) failed.")
         if failed > 0 {
@@ -170,7 +171,7 @@ struct GuestShortcutTests {
 
         let fetchAction = parsedApp!.actions.first { $0.intentIdentifier == "FetchProfileIntent" }!
         expect(fetchAction.hasDeclaredOutput == true, "FetchProfileIntent has declared output")
-        expect(fetchAction.parameterGuide == "无参数 · 有返回值", "output action subtitle indicates return value")
+        expect(fetchAction.parameterGuide == "无需填写参数 · 有返回结果", "output action subtitle indicates return value")
 
         let retriesField = parsedAction.fields.first { $0.id == "retries" }!
         expect(retriesField.defaultValue == "3", "default int parsed from typeSpecificMetadata")
@@ -318,5 +319,49 @@ struct GuestShortcutTests {
 
         let emptyDialog = IntentDialog("")
         expect(ShortcutBridgeValueSerializer.extractDialogString(emptyDialog) == nil, "Empty dialog returns nil")
+    }
+
+    private struct SampleEntity: AppEntity {
+        static let typeDisplayRepresentation: TypeDisplayRepresentation = "Sample"
+        static let defaultQuery = SampleEntityQuery()
+
+        let id: String
+        @Property(title: "名称") var name: String
+        @Property(title: "备注") var note: String?
+        @Property(title: "标签") var tags: [String]
+
+        var displayRepresentation: DisplayRepresentation {
+            DisplayRepresentation(title: "\(name)")
+        }
+
+        init(id: String, name: String, note: String?, tags: [String]) {
+            self.id = id
+            self.name = name
+            self.note = note
+            self.tags = tags
+        }
+    }
+
+    private struct SampleEntityQuery: EntityQuery {
+        func entities(for identifiers: [String]) async throws -> [SampleEntity] { [] }
+    }
+
+    static func testEntityPropertiesPreserveValues() throws {
+        let entities = [
+            SampleEntity(id: "42", name: "Example", note: nil, tags: ["工作", "快捷指令"]),
+            SampleEntity(id: "43", name: "Second", note: "备注内容", tags: [])
+        ]
+        let serialized = ShortcutBridgeValueSerializer.serializeToJSONObject(entities, depth: 0)
+        let data = try JSONSerialization.data(withJSONObject: serialized)
+        let output = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+
+        expect(output?.count == 2, "entity collection preserves both results")
+        expect(output?[0]["id"] as? String == "42", "entity identifier remains intact")
+        expect(output?[0]["name"] as? String == "Example", "entity property returns its value, not title metadata")
+        expect(output?[0]["note"] is NSNull, "nil entity property becomes JSON null")
+        expect(output?[0]["tags"] as? [String] == ["工作", "快捷指令"], "entity array property retains elements")
+        expect(output?[1]["note"] as? String == "备注内容", "non-nil optional entity property retains its value")
+        expect(output?[1]["tags"] as? [String] == [], "empty entity array property remains empty")
+        expect(output?[0].keys.sorted() == ["id", "name", "note", "tags"], "entity output excludes property wrapper internals")
     }
 }

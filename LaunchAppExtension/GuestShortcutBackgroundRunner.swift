@@ -8,6 +8,8 @@ enum GuestShortcutBackgroundRunner {
 
     struct AppContext {
         let containerName: String
+        let containerPath: String
+        let scope: String
         let isJITNeeded: Bool
         let isLockedOrHidden: Bool
         let docBookmark: Data?
@@ -17,18 +19,14 @@ enum GuestShortcutBackgroundRunner {
 
     final class Session: @unchecked Sendable {
         let ext: NSExtension
-        let requestUUID: UUID?
         let pid: Int32
-        private let scopedDocURL: URL?
         private let lock = NSLock()
         private var stopped = false
         private var _terminationReason: String?
 
-        init(ext: NSExtension, requestUUID: UUID?, pid: Int32, scopedDocURL: URL?) {
+        init(ext: NSExtension, pid: Int32) {
             self.ext = ext
-            self.requestUUID = requestUUID
             self.pid = pid
-            self.scopedDocURL = scopedDocURL
         }
 
         var terminationReason: String? {
@@ -58,7 +56,6 @@ enum GuestShortcutBackgroundRunner {
             if pid > 0 {
                 kill(pid, SIGKILL)
             }
-            scopedDocURL?.stopAccessingSecurityScopedResource()
         }
     }
 
@@ -80,7 +77,6 @@ enum GuestShortcutBackgroundRunner {
         groupContainer: URL,
         sharedDefaults: UserDefaults?
     ) -> AppContext? {
-        let fm = FileManager.default
         let docBookmark = sharedDefaults?.data(forKey: "LCShortcutLogDocBookmark")
             ?? sharedDefaults?.data(forKey: "LCLaunchExtensionPrivateDocBookmark")
 
@@ -99,32 +95,29 @@ enum GuestShortcutBackgroundRunner {
             }
         }
 
-        var candidateInfoURLs: [URL] = []
-        if let scopedDocURL {
-            candidateInfoURLs.append(
-                scopedDocURL
-                    .appendingPathComponent("Applications", isDirectory: true)
-                    .appendingPathComponent(app.bundleFolderName, isDirectory: true)
-                    .appendingPathComponent("LCAppInfo.plist")
+        let sharedRoot = groupContainer.appendingPathComponent("LiveContainer", isDirectory: true)
+        if app.id == GuestShortcutCatalog.sideStoreAppID {
+            guard let scopedDocURL else { return nil }
+            return AppContext(
+                containerName: "",
+                containerPath: scopedDocURL.appendingPathComponent("SideStore").standardizedFileURL.resolvingSymlinksInPath().path,
+                scope: "builtin",
+                isJITNeeded: false,
+                isLockedOrHidden: false,
+                docBookmark: docBookmark,
+                lcHomePath: lcHomePath,
+                scopedDocURL: scopedDocURL
             )
         }
-        candidateInfoURLs.append(
-            groupContainer
-                .appendingPathComponent("LiveContainer/Applications", isDirectory: true)
-                .appendingPathComponent(app.bundleFolderName, isDirectory: true)
-                .appendingPathComponent("LCAppInfo.plist")
-        )
-
-        var appInfo: [String: Any]?
-        for infoURL in candidateInfoURLs where fm.fileExists(atPath: infoURL.path) {
-            if let data = try? Data(contentsOf: infoURL),
-               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
-                appInfo = plist
-                break
-            }
+        let scope = app.id.components(separatedBy: ":").first ?? ""
+        guard scope == "private" || scope == "shared" else {
+            scopedDocURL?.stopAccessingSecurityScopedResource()
+            return nil
         }
-
-        guard let appInfo else {
+        let appURLs = LCShortcutBridgeAppURLs(scopedDocURL, sharedRoot, app.bundleFolderName, scope)
+        guard let infoURL = appURLs.first?.appendingPathComponent("LCAppInfo.plist"),
+              let data = try? Data(contentsOf: infoURL),
+              let appInfo = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             scopedDocURL?.stopAccessingSecurityScopedResource()
             return nil
         }
@@ -133,9 +126,28 @@ enum GuestShortcutBackgroundRunner {
         if containerName == nil || containerName?.isEmpty == true {
             containerName = (appInfo["LCContainers"] as? [[String: Any]])?.first?["folderName"] as? String
         }
-        guard let containerName, !containerName.isEmpty else {
+        guard let containerName, !containerName.isEmpty,
+              (containerName as NSString).lastPathComponent == containerName,
+              containerName != ".", containerName != ".." else {
             scopedDocURL?.stopAccessingSecurityScopedResource()
             return nil
+        }
+
+        let containerURL: URL
+        let selectedContainer = (appInfo["LCContainers"] as? [[String: Any]])?.first { $0["folderName"] as? String == containerName }
+        if let bookmark = selectedContainer?["bookmarkData"] as? Data {
+            var stale = false
+            guard let resolved = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+                scopedDocURL?.stopAccessingSecurityScopedResource()
+                return nil
+            }
+            containerURL = resolved
+        } else {
+            guard let dataRoot = scope == "shared" ? sharedRoot : scopedDocURL else {
+                scopedDocURL?.stopAccessingSecurityScopedResource()
+                return nil
+            }
+            containerURL = dataRoot.appendingPathComponent("Data/Application").appendingPathComponent(containerName)
         }
 
         let isJITNeeded = (appInfo["isJITNeeded"] as? Bool ?? false) || (appInfo["is32bit"] as? Bool ?? false)
@@ -143,6 +155,8 @@ enum GuestShortcutBackgroundRunner {
 
         return AppContext(
             containerName: containerName,
+            containerPath: containerURL.standardizedFileURL.resolvingSymlinksInPath().path,
+            scope: scope,
             isJITNeeded: isJITNeeded,
             isLockedOrHidden: isLockedOrHidden,
             docBookmark: docBookmark,
@@ -157,19 +171,15 @@ enum GuestShortcutBackgroundRunner {
         callbackURLString: String,
         context: AppContext
     ) async throws -> Session {
-        let ext: NSExtension
-        do {
-            ext = try resolveLiveProcessExtension()
-        } catch {
-            context.scopedDocURL?.stopAccessingSecurityScopedResource()
-            throw error
-        }
+        try Task.checkCancellation()
+        let ext = try resolveLiveProcessExtension()
         ext.preferredLanguages = []
 
         var userInfo: [String: Any] = [
             "hostUrlScheme": "livecontainer.liveprocess",
             "selected": app.bundleFolderName,
             "selectedContainer": context.containerName,
+            "selectedAppScope": context.scope,
             "launchAppUrlScheme": callbackURLString,
             "bookmarks": context.docBookmark.map { [$0] } ?? []
         ]
@@ -204,17 +214,14 @@ enum GuestShortcutBackgroundRunner {
         let reqUUID = await ext.beginRequest(withInputItems: [item])
         guard let reqUUID else {
             ext._kill(9)
-            context.scopedDocURL?.stopAccessingSecurityScopedResource()
             throw LaunchAppExtensionError("LiveProcess 未返回有效请求标识")
         }
 
         let pid = ext.pid(forRequestIdentifier: reqUUID)
-        let session = Session(ext: ext, requestUUID: reqUUID, pid: pid, scopedDocURL: context.scopedDocURL)
+        let session = Session(ext: ext, pid: pid)
         weakSession = session
 
-        earlyLock.lock()
-        let pendingTerm = earlyTermination
-        earlyLock.unlock()
+        let pendingTerm = earlyLock.withLock { earlyTermination }
         if let pendingTerm {
             session.recordTermination(pendingTerm)
         }

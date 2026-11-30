@@ -186,8 +186,8 @@ struct GuestFieldOption: AppEntity {
         self.actionID = action.id
         self.fieldKey = field.id
         self.name = field.label
-        let reqTag = field.isRequired ? "必填" : "可选"
-        self.detail = "\(field.kind.description) · \(reqTag) · \(field.id)"
+        let reqTag = field.isRequired ? "必填" : "可留空"
+        self.detail = "\(field.kind.description) · \(reqTag) · 词典键名：\(field.id)"
     }
 
     var displayRepresentation: DisplayRepresentation {

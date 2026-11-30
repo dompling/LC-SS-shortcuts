@@ -9,3 +9,5 @@
 #import "../LiveContainer/FoundationPrivate.h"
 #import "../LiveContainer/UIKitPrivate.h"
 bool lsApplicationWorkspaceCanOpenURL(NSURL* url);
+
+#import "../TweakLoader/ShortcutBridgeTransport.h"

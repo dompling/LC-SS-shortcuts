@@ -240,7 +240,10 @@ class LCAppModel: ObservableObject, Hashable {
             uiDefaultDataFolder = newName
         }
         if let containerFolderName {
-            uiSelectedContainer = uiContainers.first { $0.folderName == containerFolderName } ?? uiSelectedContainer
+            guard let selected = uiContainers.first(where: { $0.folderName == containerFolderName }) else {
+                throw "找不到启动链接指定的数据容器，请重新选择应用。"
+            }
+            uiSelectedContainer = selected
         }
         let currentDataFolder = containerFolderName ?? uiSelectedContainer?.folderName
         
@@ -292,15 +295,17 @@ class LCAppModel: ObservableObject, Hashable {
                 if let freeScheme {
                     LCUtils.appGroupUserDefault.set(freeScheme, forKey: "LCLaunchExtensionScheme")
                     LCUtils.appGroupUserDefault.set(self.appInfo.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
+                    LCUtils.appGroupUserDefault.set(appInfo.isShared ? "shared" : "private", forKey: "LCLaunchExtensionBundleScope")
                     LCUtils.appGroupUserDefault.set(uiSelectedContainer?.folderName, forKey: "LCLaunchExtensionContainerName")
-                    if let urlStr {
-                        LCUtils.appGroupUserDefault.set(urlStr, forKey: "LCLaunchExtensionLaunchURL")
-                    }
+                    LCUtils.appGroupUserDefault.set(urlStr, forKey: "LCLaunchExtensionLaunchURL")
                     LCUtils.appGroupUserDefault.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
                     var launchURLComp = URLComponents()
                     launchURLComp.scheme = freeScheme
                     launchURLComp.host = "livecontainer-launch"
-                    var queryItems: [URLQueryItem] = []
+                    var queryItems = [URLQueryItem(name: "bundle-scope", value: appInfo.isShared ? "shared" : "private")]
+                    if let urlStr {
+                        queryItems.append(URLQueryItem(name: "open-url", value: Data(urlStr.utf8).base64EncodedString()))
+                    }
                     if let bundlePath = self.appInfo.relativeBundlePath {
                         queryItems.append(URLQueryItem(name: "bundle-name", value: bundlePath))
                     }
@@ -339,6 +344,7 @@ class LCAppModel: ObservableObject, Hashable {
         } else {
             UserDefaults.standard.set(self.appInfo.relativeBundlePath, forKey: "selected")
         }
+        UserDefaults.standard.set(bundleIdOverride == nil ? (appInfo.isShared ? "shared" : "private") : nil, forKey: "selectedAppScope")
         if let urlStr {
             UserDefaults.standard.setValue(urlStr, forKey: "launchAppUrlScheme")
         }

@@ -112,7 +112,6 @@ public final class ShortcutBridgeGuestLogger: NSObject {
     #if canImport(UIKit)
     private static let darwinObserverToken = NSObject()
     private static var darwinUrlHandler: (@Sendable (NSURL) -> Void)?
-    private static var darwinIsSideStore = false
 
     @objc(installLifecycleHooksWithIsLiveProcess:isSideStore:urlHandler:)
     public static func installLifecycleHooks(
@@ -121,7 +120,6 @@ public final class ShortcutBridgeGuestLogger: NSObject {
         urlHandler: @escaping @Sendable (NSURL) -> Void
     ) {
         darwinUrlHandler = urlHandler
-        darwinIsSideStore = isSideStore
 
         let triggerLaunchURL: @Sendable (String) -> Void = { source in
             guard let udClass = UserDefaults.self as AnyObject?,
@@ -175,43 +173,14 @@ public final class ShortcutBridgeGuestLogger: NSObject {
 
     private static func scanPendingRequests() {
         guard let handler = darwinUrlHandler,
-              let udClass = UserDefaults.self as AnyObject?,
-              udClass.responds(to: NSSelectorFromString("lcAppGroupPath")),
-              let groupPath = udClass.perform(NSSelectorFromString("lcAppGroupPath"))?.takeUnretainedValue() as? String,
-              !groupPath.isEmpty else {
+              let router = NSClassFromString("LCShortcutBridgeRequestRouter") as AnyObject?,
+              router.responds(to: NSSelectorFromString("pendingRequestURLs")),
+              let urls = router.perform(NSSelectorFromString("pendingRequestURLs"))?.takeUnretainedValue() as? [NSURL] else {
             return
         }
-        let bridgeRoot = URL(fileURLWithPath: groupPath).appendingPathComponent("LiveContainer/ShortcutBridge", isDirectory: true)
-        let requestsDir = bridgeRoot.appendingPathComponent("requests", isDirectory: true)
-        let responsesDir = bridgeRoot.appendingPathComponent("responses", isDirectory: true)
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: requestsDir, includingPropertiesForKeys: nil) else { return }
-
-        let currentBundleId = Bundle.main.bundleIdentifier ?? ""
-        let currentFolder = Bundle.main.bundleURL.lastPathComponent
-
-        for file in files where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let requestId = json["requestId"] as? String,
-                  !requestId.isEmpty else {
-                continue
-            }
-            let responseFile = responsesDir.appendingPathComponent("\(requestId).json")
-            if fm.fileExists(atPath: responseFile.path) { continue }
-
-            let targetAppId = (json["appId"] as? String) ?? ""
-            let targetBundleId = (json["bundleIdentifier"] as? String) ?? ""
-            let targetFolder = (json["bundleFolderName"] as? String) ?? ""
-
-            let matches = (darwinIsSideStore && targetAppId == "builtin:SideStore")
-                || (!currentBundleId.isEmpty && targetBundleId == currentBundleId)
-                || (!currentFolder.isEmpty && targetFolder == currentFolder)
-
-            if matches, let url = NSURL(string: "livecontainer-shortcut://execute?requestId=\(requestId)") {
-                log("DarwinPoke", "匹配到待处理请求 requestId=\(requestId)")
-                handler(url)
-            }
+        for url in urls {
+            log("DarwinPoke", "匹配到待处理请求 \(url.absoluteString ?? "")")
+            handler(url)
         }
     }
     #endif
@@ -278,8 +247,8 @@ enum ShortcutBridgeValueSerializer {
             for child in Mirror(reflecting: unwrapped).children {
                 guard let label = child.label else { continue }
                 if label.hasPrefix("_"),
-                   let container = Mirror(reflecting: child.value).children.first(where: { $0.label == "container" })?.value,
-                   let inner = Mirror(reflecting: container).children.first?.value {
+                   let property = child.value as? any AnyIntentValue,
+                   let inner = entityPropertyValue(property) {
                     entityDict[String(label.dropFirst())] = serializeToJSONObject(inner, depth: depth + 1)
                 } else if !label.hasPrefix("_") {
                     entityDict[label] = serializeToJSONObject(child.value, depth: depth + 1)
@@ -317,5 +286,10 @@ enum ShortcutBridgeValueSerializer {
             if !objDict.isEmpty { return objDict }
         }
         return "\(unwrapped)"
+    }
+
+    private static func entityPropertyValue<P: AnyIntentValue>(_ property: P) -> Any? {
+        guard let property = property as? EntityProperty<P.Value> else { return nil }
+        return property.wrappedValue as Any
     }
 }
