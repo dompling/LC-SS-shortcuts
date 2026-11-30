@@ -158,3 +158,13 @@
 - SHA256：`cf25f91759967ab8d7a263884f429fd38d99ee38045642bd485ff3aeeae0944b  LiveContainer.ipa`；`fbdc88f654c5e70bd3f87f74489cecc44bd2b36bc104452b8a788529973c729e  LiveContainer+SideStore.ipa`；`shasum -a 256 -c` 通过。
 - 校验：`scripts/verify.sh` 全绿（215 项测试 + 两 scheme 构建）；两个 IPA `codesign --verify --deep --strict` 通过；Mach-O 11/15；`__TEXT,__text` 签名前后一致；entitlements 无未展开变量、keychain 组 128；SideStore 变体内容与元数据 fixup 通过；快捷指令元数据只剩 `RunGuestActionIntent`（日期/参数列表/实体）、`SetGuestArgumentIntent` 与上游 `LaunchAppIntent`，合并动作已不存在。
 - 仍未做：真机运行验证（设备离线、本机无签名身份）；请求/响应 HMAC 互信（架构级，见上一节）。
+
+## Guest 小组件（2026-11-30 21:35）
+
+- 需求：系统「小组件」里直接看到 Guest 列表并点击启动，减少快捷指令的录入成本。
+- 架构：新增 `GuestWidget` WidgetKit 扩展（静态快照，非配置型）；宿主把可见 Guest 列表写入 app group 的 `LiveContainer/GuestWidgetApps.json`，小组件读取后渲染 small/medium/large 三档，点击用 `LINK` 打开 `livecontainer://livecontainer-launch?bundle-name=…&bundle-scope=…&container-folder-name=…`。
+- 新增文件：`GuestWidget/GuestWidget.swift`、`GuestWidget/Info.plist`、`GuestWidget/GuestWidget.entitlements`、`xcconfigs/GuestWidget.xcconfig`、`LiveContainerSwiftUI/Utilities/GuestWidgetSync.swift`。
+- 上游文件改动：`LiveContainerSwiftUI/Views/AppList/LCAppListView.swift` 增加 4 行（`onAppear` 与 `.onChange(of: sharedModel.apps)` 调用 `GuestWidgetSync.update`）；`LiveContainer.xcodeproj/project.pbxproj` 新增 GuestWidget target（同步文件夹 + 嵌入 `Embed Foundation Extensions`，UUID 前缀 `AA00000000000000000000xx`，约 143 行），工程文件不再保持“零改动”。
+- 快照契约：`{"apps":[{"folder","name","scope","container"}]}`；`scope` 为 `private/shared`；`container` 可空；只导出可见 app（隐藏 app 不写入）。
+- 构建/打包：`xcodebuild -scheme GuestWidget`、`-scheme LiveContainer` 均成功；打包脚本增加 `GuestWidget.appex` 的 entitlements 展开与签名分支，Mach-O 期望数改为 base 12 / SideStore 16；校验脚本增加 appex 元数据断言（`com.kdt.livecontainer.GuestWidget` + `com.apple.widgetkit-extension`）。
+- 已知限制：小组件内容在宿主打开/列表变化时刷新（`WidgetCenter.reloadAllTimelines`），系统仍可能按自己的节奏延迟；app group 未授权时静默不显示。

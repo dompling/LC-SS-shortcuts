@@ -5,7 +5,8 @@
 ## 架构原则
 
 1. **上游文件只放胶水**：新逻辑一律放新文件；上游文件里只保留必要的调用点。
-2. **不碰工程文件**：`project.pbxproj`、`Info.plist` 保持上游原样。`LaunchAppExtension`、`TweakLoader`、`ShareExtension` 都是 Xcode 16 的同步文件夹（`PBXFileSystemSynchronizedRootGroup`，`project.pbxproj:300/306/307`），新增 `.swift`/`.m` 文件拷进去即可编译。
+2. **工程文件只加一个 target**：`LaunchAppExtension`、`TweakLoader`、`ShareExtension` 都是 Xcode 16 的同步文件夹（`PBXFileSystemSynchronizedRootGroup`，`project.pbxproj:300/306/307`），新增 `.swift`/`.m` 文件拷进去即可编译。唯一例外是 `GuestWidget`：系统不会把同步文件夹识别成 appex，必须新增一个 target，见下文「GuestWidget」。
+
 3. **执行层在 guest dylib**：`ShortcutBridgeRunner` 等运行在 `TweakLoader.dylib`，不进入宿主 UI。
 4. **一个文件一个语义**：每个上游文件的改动尽量收敛成单个 hunk 组，方便 `git rerere` 自动复用冲突解法。
 5. **上游 launcher 改动不再进入上游文件**：scope 感知的启动逻辑在 `LaunchAppExtension/GuestAppLauncher.swift`（上游 `LaunchAppIntent.swift` 的副本改造）。上游若改 launcher，只同步这个新文件。
@@ -29,6 +30,21 @@
 - `LiveContainerSwiftUI/MultitaskSupport/` 下 5 个：`AppSceneViewController.h/.m`、`DecoratedAppSceneViewController.h/.m`、`MultitaskAppWindow.swift`。快捷指令不使用多任务窗口；回退后旧的 4 参选择子恢复原签名，第三方 hook（微珠）的 ABI 不再被破坏。
 - `LiveContainerSwiftUI/App/AppDelegate.swift`、`LiveContainerSwiftUI/Utilities/LCUtils.m`：只服务于多任务 scope。
 - `LaunchAppExtension/LaunchAppIntent.swift`：恢复为上游原文；scope 感知的启动器位于 `GuestAppLauncher.swift`。
+
+## GuestWidget（Guest 小组件）
+
+新增一个 WidgetKit 扩展，把 Guest App 列表同步到 app group，供系统「小组件」直接点击启动。
+
+| 位置 | 作用 |
+|---|---|
+| `GuestWidget/GuestWidget.swift` | 静态 WidgetKit 扩展；读取 app group 的 `LiveContainer/GuestWidgetApps.json`；`Link` 指向 `livecontainer://livecontainer-launch?bundle-name=…&bundle-scope=…&container-folder-name=…` |
+| `GuestWidget/Info.plist` | `NSExtensionPointIdentifier = com.apple.widgetkit-extension` |
+| `GuestWidget/GuestWidget.entitlements` | 两个 app group；application-identifier 固定为 `$(AppIdentifierPrefix)com.kdt.livecontainer.GuestWidget` |
+| `xcconfigs/GuestWidget.xcconfig` | `PRODUCT_BUNDLE_IDENTIFIER = $(LIVECONTAINER_BUNDLE_IDENTIFIER).GuestWidget` |
+| `LiveContainerSwiftUI/Utilities/GuestWidgetSync.swift` | 宿主列表变化时写快照并 `WidgetCenter.reloadAllTimelines()` |
+| `LiveContainerSwiftUI/Views/AppList/LCAppListView.swift` | `onAppear` 与 `.onChange(of: sharedModel.apps)` 调用 `GuestWidgetSync.update` |
+
+`project.pbxproj` 里新增的 13 个对象用 `AA00000000000000000000xx` 前缀（target `…03`、同步组 `…04`、异常集 `…05`、Sources/Frameworks/Resources `…06/07/08`、配置列表与 Debug/Release 配置 `…09/0A/0B`、依赖与代理 `…0C/0D`、产物与嵌入 `…02/01`），并挂到宿主 `Embed Foundation Extensions`。这段改动与上游无关，rebase 时保留即可；上游改 pbxproj 不在我们修改的上游源码文件清单内。
 
 ## 同步流程
 

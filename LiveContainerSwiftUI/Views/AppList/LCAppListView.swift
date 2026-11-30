@@ -210,6 +210,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     onAppear()
                 }
             }
+            .onChange(of: sharedModel.apps) { _ in
+                GuestWidgetSync.update(apps: sharedModel.apps)
+            }
             
             .navigationTitle("lc.appList.myApps".loc)
             .toolbar {
@@ -485,6 +488,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
     }
     func onAppear() {
+        GuestWidgetSync.update(apps: sharedModel.apps)
         for app in sharedModel.apps {
             app.delegate = self
         }
