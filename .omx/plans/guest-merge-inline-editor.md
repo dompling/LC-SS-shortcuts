@@ -168,3 +168,11 @@
 - 快照契约：`{"apps":[{"folder","name","scope","container"}]}`；`scope` 为 `private/shared`；`container` 可空；只导出可见 app（隐藏 app 不写入）。
 - 构建/打包：`xcodebuild -scheme GuestWidget`、`-scheme LiveContainer` 均成功；打包脚本增加 `GuestWidget.appex` 的 entitlements 展开与签名分支，Mach-O 期望数改为 base 12 / SideStore 16；校验脚本增加 appex 元数据断言（`com.kdt.livecontainer.GuestWidget` + `com.apple.widgetkit-extension`）。
 - 已知限制：小组件内容在宿主打开/列表变化时刷新（`WidgetCenter.reloadAllTimelines`），系统仍可能按自己的节奏延迟；app group 未授权时静默不显示。
+
+## 交付记录（2026-11-30 21:34，Guest 小组件版）
+
+- 基于 `270a2c1` 的干净工作树归档；`LCVersionInfo` = `Release (feat/dynamic-shortcut-bridge/270a2c1, 2026-11-30_21-34-19)`。
+- 交付目录：`~/Library/Mobile Documents/com~apple~CloudDocs/LC-SS-shortcuts/2026-11-30_21-34-19_run-guest-widget/`，含 `LiveContainer.ipa`、`LiveContainer+SideStore.ipa`、`SHA256SUMS.txt`。
+- SHA256：`65a365bfd828804da7e22828dc72becd557c0460a117c771486bff7c917caa9e  LiveContainer.ipa`；`b491aed98bc0195269af1955377d2846619e962fa92f1ed2d54246dc70ca92e6  LiveContainer+SideStore.ipa`；`shasum -a 256 -c` 通过。
+- 校验：`Tests/run-tests.sh` 113+62+12+28 = 215 全过；两个 IPA `codesign --verify --deep --strict` 通过；Mach-O base 12 / SideStore 16；`__TEXT,__text` 签名前后一致；entitlements 无未展开变量；`GuestWidget.appex` 元数据 `com.kdt.livecontainer.GuestWidget` + `com.apple.widgetkit-extension`；快捷指令元数据仍只有三个动作。
+- 已推送 `e79d958..270a2c1`。
