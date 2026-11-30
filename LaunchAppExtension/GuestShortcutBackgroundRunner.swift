@@ -77,21 +77,25 @@ enum GuestShortcutBackgroundRunner {
         groupContainer: URL,
         sharedDefaults: UserDefaults?
     ) -> AppContext? {
-        let docBookmark = sharedDefaults?.data(forKey: "LCShortcutLogDocBookmark")
-            ?? sharedDefaults?.data(forKey: "LCLaunchExtensionPrivateDocBookmark")
+        // Reason: a stale first bookmark must not shadow a still-valid fallback.
+        let bookmarkCandidates = ["LCShortcutLogDocBookmark", "LCLaunchExtensionPrivateDocBookmark"]
+            .compactMap { sharedDefaults?.data(forKey: $0) }
 
+        var docBookmark: Data?
         var scopedDocURL: URL?
         var lcHomePath: String?
-        if let docBookmark {
+        for candidate in bookmarkCandidates {
             var stale = false
             if let resolved = try? URL(
-                resolvingBookmarkData: docBookmark,
+                resolvingBookmarkData: candidate,
                 options: [],
                 relativeTo: nil,
                 bookmarkDataIsStale: &stale
             ), resolved.startAccessingSecurityScopedResource() {
+                docBookmark = candidate
                 scopedDocURL = resolved
                 lcHomePath = resolved.deletingLastPathComponent().path
+                break
             }
         }
 

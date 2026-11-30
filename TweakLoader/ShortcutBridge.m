@@ -29,6 +29,8 @@ static NSDictionary *LCCurrentBridgeIdentity(void) {
     NSURL *requests = [root URLByAppendingPathComponent:@"requests"];
     NSURL *responses = [root URLByAppendingPathComponent:@"responses"];
     NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:requests includingPropertiesForKeys:nil options:0 error:nil];
+    // Bound the work an attacker can force by flooding the shared requests directory.
+    if (files.count > 64) files = [files subarrayWithRange:NSMakeRange(0, 64)];
     NSMutableArray<NSURL *> *urls = [NSMutableArray array];
     NSDictionary *identity = LCCurrentBridgeIdentity();
     for (NSURL *file in files) {
@@ -397,12 +399,21 @@ static void LCExecuteShortcutBridgeRequest(NSString *requestId) {
         return;
     }
 
-    if ([bundlePath hasPrefix:@"Frameworks/"]) {
-        NSString *subBundlePath = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:bundlePath];
-        [[NSBundle bundleWithPath:subBundlePath] load];
-    } else if ([bundlePath hasPrefix:@"PlugIns/"]) {
-        LCWriteBridgeFailure(responsesDir, requestId, @"该动作位于独立扩展进程（PlugIns），暂不支持由宿主应用进程代执行。");
-        return;
+    if (bundlePath.length > 0) {
+        // Reason: bundlePath arrives from the shared app group; normalize it and
+        // require the result to stay inside the host app bundle.
+        NSString *mainBundlePath = [NSBundle mainBundle].bundlePath;
+        NSString *resolvedBundlePath = [[mainBundlePath stringByAppendingPathComponent:bundlePath] stringByStandardizingPath];
+        if (![resolvedBundlePath hasPrefix:[mainBundlePath stringByAppendingString:@"/"]]) {
+            LCWriteBridgeFailure(responsesDir, requestId, @"动作所在位置无效。");
+            return;
+        }
+        if ([bundlePath hasPrefix:@"Frameworks/"]) {
+            [[NSBundle bundleWithPath:resolvedBundlePath] load];
+        } else if ([bundlePath hasPrefix:@"PlugIns/"]) {
+            LCWriteBridgeFailure(responsesDir, requestId, @"该动作位于独立扩展进程（PlugIns），暂不支持由宿主应用进程代执行。");
+            return;
+        }
     }
 
     // Cancellation can arrive while loading a guest framework after the claim.

@@ -59,13 +59,17 @@ struct SetGuestArgumentIntent: AppIntent {
                 throw ArgumentError(message: "所选值不属于当前填写项目，请重新选择。")
             }
             values[targetField.id] = try GuestShortcutArguments.coerce(choice.value, for: targetField)
-        } else if let value {
-            values[targetField.id] = try GuestShortcutArguments.coerce(value, for: targetField)
+        } else if let normalizedText {
+            values[targetField.id] = try GuestShortcutArguments.coerce(normalizedText, for: targetField)
         } else {
             throw ArgumentError(message: "请为「\(targetField.label)」从列表选择一个值，或在「直接填写」中输入内容。")
         }
 
-        GuestShortcutLogger.log("SetArg", "设置参数 app=\(app.name) action=\(action.name) key=\(targetField.id) val=\(values[targetField.id] ?? "nil")")
+        let kindName = values[targetField.id].map { String(describing: type(of: $0)) } ?? "nil"
+        GuestShortcutLogger.log(
+            "SetArg",
+            "设置参数 app=\(app.name) action=\(action.name) key=\(targetField.id) kind=\(kindName)"
+        )
         return .result(value: try GuestShortcutArguments.jsonString(values))
     }
 }

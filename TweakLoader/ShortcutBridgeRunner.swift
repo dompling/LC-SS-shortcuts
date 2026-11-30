@@ -141,7 +141,7 @@ public final class ShortcutBridgeDirectRunner: NSObject {
 
         ShortcutBridgeGuestLogger.log(
             "DirectRunner",
-            "收到请求 id=\(requestId) action=\(actionName)(\(intentId)) mangled=\(mangled) fqName=\(fqName) hasDeclaredOutput=\(hasDeclaredOutput) params=\(rawParams)"
+            "收到请求 id=\(requestId) action=\(actionName)(\(intentId)) mangled=\(mangled) fqName=\(fqName) hasDeclaredOutput=\(hasDeclaredOutput) params=\(redactedParameters(rawParams))"
         )
 
         guard let intentType = resolveIntentType(
@@ -416,7 +416,7 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         if targetType == Date.self {
             if let date = raw as? Date { return date }
             if let number = raw as? NSNumber {
-                return Date(timeIntervalSince1970: number.doubleValue)
+                return Date(timeIntervalSince1970: normalizedUNIXSeconds(number.doubleValue))
             }
             if let text = raw as? String {
                 return parseBridgeDate(text)
@@ -463,15 +463,21 @@ public final class ShortcutBridgeDirectRunner: NSObject {
         // Reason: ISO8601DateFormatter cannot parse every RFC 3339 combination
         // (fractional seconds + numeric offset fails in both option sets).
         if let date = try? Date(trimmed, strategy: .iso8601) { return date }
-        if let seconds = Double(trimmed) { return Date(timeIntervalSince1970: seconds) }
+        if let seconds = Double(trimmed) {
+            return Date(timeIntervalSince1970: normalizedUNIXSeconds(seconds))
+        }
         return nil
+    }
+
+    private static func normalizedUNIXSeconds(_ value: Double) -> Double {
+        abs(value) >= 100_000_000_000 ? value / 1000 : value
     }
 
     private static func makeBridgeIntentFile(from raw: Any) -> IntentFile? {
         guard let dictionary = raw as? [String: Any],
               let encoded = dictionary["base64"] as? String else { return nil }
         let compact = encoded.filter { !$0.isWhitespace }
-        guard !compact.isEmpty, let data = Data(base64Encoded: compact) else { return nil }
+        guard !compact.isEmpty, let data = Data(base64Encoded: compact), data.count <= 32 * 1024 * 1024 else { return nil }
         let filename = (dictionary["filename"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "input.bin"
         let typeString = (dictionary["typeIdentifier"] as? String) ?? "public.data"
         let type = UTType(typeString) ?? .data
@@ -489,16 +495,18 @@ public final class ShortcutBridgeDirectRunner: NSObject {
             }
         }
         guard let id = Q.Entity.ID.entityIdentifier(for: identifier) else { return nil }
-        guard let entities = try? await query.entities(for: [id]), let first = entities.first else { return nil }
-        return first
+        guard let entities = try? await query.entities(for: [id]), entities.count == 1 else { return nil }
+        return entities.first
     }
 
     private static func queryBridgeStringEntities<Q: EntityStringQuery>(
         _ query: Q,
         identifier: String
     ) async -> Any? {
-        guard let values = try? await query.entities(matching: identifier) else { return nil }
-        return (values as? [Any])?.first
+        guard let values = try? await query.entities(matching: identifier),
+              let list = values as? [Any],
+              list.count == 1 else { return nil }
+        return list.first
     }
 
     // MARK: - Verbatim Output Serialization
@@ -510,46 +518,49 @@ public final class ShortcutBridgeDirectRunner: NSObject {
                 .flatMap { ShortcutBridgeValueSerializer.unwrapOptional($0.value) } as? IntentDialog
 
         if let file = rawValue as? IntentFile {
-            let binURL = URL(fileURLWithPath: responsesDir).appendingPathComponent("\(requestId).bin")
-            try? FileManager.default.createDirectory(atPath: responsesDir, withIntermediateDirectories: true)
-            try? file.data.write(to: binURL, options: [.atomic])
+            guard writeBinary(file.data, responsesDir: responsesDir, requestId: requestId) else {
+                writeFailureEnvelope("应用返回的文件写入失败。", responsesDir: responsesDir, requestId: requestId)
+                return "file(write-failed)"
+            }
             let uti = file.type?.identifier ?? "public.data"
             writeEnvelope(["success": true, "kind": "file", "filename": file.filename, "typeIdentifier": uti], responsesDir: responsesDir, requestId: requestId)
             return "file(\(file.filename), \(uti), \(file.data.count) bytes)"
         }
 
         if let bytes = rawValue as? Data {
-            let binURL = URL(fileURLWithPath: responsesDir).appendingPathComponent("\(requestId).bin")
-            try? FileManager.default.createDirectory(atPath: responsesDir, withIntermediateDirectories: true)
-            try? bytes.write(to: binURL, options: [.atomic])
+            guard writeBinary(bytes, responsesDir: responsesDir, requestId: requestId) else {
+                writeFailureEnvelope("应用返回的数据写入失败。", responsesDir: responsesDir, requestId: requestId)
+                return "data(write-failed)"
+            }
             writeEnvelope(["success": true, "kind": "file", "filename": "output.bin", "typeIdentifier": "public.data"], responsesDir: responsesDir, requestId: requestId)
             return "data(\(bytes.count) bytes)"
         }
 
         if let url = rawValue as? URL {
             if url.isFileURL, let bytes = try? Data(contentsOf: url) {
-                let binURL = URL(fileURLWithPath: responsesDir).appendingPathComponent("\(requestId).bin")
-                try? FileManager.default.createDirectory(atPath: responsesDir, withIntermediateDirectories: true)
-                try? bytes.write(to: binURL, options: [.atomic])
+                guard writeBinary(bytes, responsesDir: responsesDir, requestId: requestId) else {
+                    writeFailureEnvelope("应用返回的文件写入失败。", responsesDir: responsesDir, requestId: requestId)
+                    return "fileURL(write-failed)"
+                }
                 let uti = UTType(filenameExtension: url.pathExtension)?.identifier ?? "public.data"
                 writeEnvelope(["success": true, "kind": "file", "filename": url.lastPathComponent, "typeIdentifier": uti], responsesDir: responsesDir, requestId: requestId)
                 return "fileURL(\(url.lastPathComponent), \(bytes.count) bytes)"
             }
             writeEnvelope(["success": true, "kind": "text", "value": url.absoluteString], responsesDir: responsesDir, requestId: requestId)
-            return "url(\(url.absoluteString))"
+            return "url(\(url.scheme ?? "unknown"))"
         }
 
         if let rawValue {
             let jsonCandidate = ShortcutBridgeValueSerializer.serializeToJSONObject(rawValue, depth: 0)
             if let str = jsonCandidate as? String {
                 writeEnvelope(["success": true, "kind": "text", "value": str], responsesDir: responsesDir, requestId: requestId)
-                return "text(\(str.prefix(120)))"
+                return "text(\(str.count) chars)"
             }
             if let num = jsonCandidate as? NSNumber {
                 let isBool = CFGetTypeID(num) == CFBooleanGetTypeID()
                 let text = isBool ? (num.boolValue ? "true" : "false") : num.stringValue
                 writeEnvelope(["success": true, "kind": "text", "value": text], responsesDir: responsesDir, requestId: requestId)
-                return "scalar(\(text))"
+                return "scalar(isBool=\(isBool))"
             }
             if JSONSerialization.isValidJSONObject(jsonCandidate) {
                 writeEnvelope(["success": true, "kind": "json", "value": jsonCandidate], responsesDir: responsesDir, requestId: requestId)
@@ -557,16 +568,46 @@ public final class ShortcutBridgeDirectRunner: NSObject {
             }
             let fallbackText = "\(rawValue)"
             writeEnvelope(["success": true, "kind": "text", "value": fallbackText], responsesDir: responsesDir, requestId: requestId)
-            return "textFallback(\(fallbackText.prefix(120)))"
+            return "textFallback(\(fallbackText.count) chars)"
         }
 
         if let rawDialog, let dialogText = ShortcutBridgeValueSerializer.extractDialogString(rawDialog), !dialogText.isEmpty {
             writeEnvelope(["success": true, "kind": "text", "value": dialogText], responsesDir: responsesDir, requestId: requestId)
-            return "dialog(\(dialogText.prefix(120)))"
+            return "dialog(\(dialogText.count) chars)"
         }
 
         writeEnvelope(["success": true, "kind": "empty"], responsesDir: responsesDir, requestId: requestId)
         return "void(动作本身未返回任何值或对话)"
+    }
+
+    private static func writeBinary(_ data: Data, responsesDir: String, requestId: String) -> Bool {
+        guard data.count <= 32 * 1024 * 1024 else { return false }
+        let binURL = URL(fileURLWithPath: responsesDir).appendingPathComponent("\(requestId).bin")
+        do {
+            try FileManager.default.createDirectory(atPath: responsesDir, withIntermediateDirectories: true)
+            try data.write(to: binURL, options: [.atomic])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func redactedParameters(_ values: [String: Any]) -> String {
+        values.keys.sorted().map { key in
+            let shape: String
+            if let value = values[key] {
+                switch value {
+                case let text as String: shape = "string(\(text.count))"
+                case is NSNumber: shape = "number"
+                case let list as [Any]: shape = "array(\(list.count))"
+                case let dict as [String: Any]: shape = "dictionary(\(dict.count))"
+                default: shape = String(describing: type(of: value))
+                }
+            } else {
+                shape = "nil"
+            }
+            return "\(key)=\(shape)"
+        }.joined(separator: ",")
     }
 
     private static func writeFailureEnvelope(_ message: String, responsesDir: String, requestId: String) {

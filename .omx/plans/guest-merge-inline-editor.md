@@ -138,3 +138,15 @@
   - 文档修正：回退文件数按 7 个表述；`check-upstream.sh` 首次运行会添加 `upstream` 远端的副作用写明。
 - 验证：`Tests/run-tests.sh` 106+62+12+28 = 208 项全过；`scripts/verify.sh` 两 scheme 构建通过；Release appex 元数据只剩 `RunGuestActionIntent`、`SetGuestArgumentIntent`、上游 `LaunchAppIntent`。
 - 记录未修项（后续加固）：桥接请求/响应无 HMAC 互信（共享 app group 内可被同组 guest 篡改，架构级）；`open-url` 未限制 scheme；base64/响应体无大小上限；日志与快照明文记录参数值；`bundlePath` 仅前缀校验；实体多结果取第一个；书签解析失败不回退第二个候选。
+
+## 审查后加固（2026-11-30 20:48）
+
+- 日期数值：`GuestShortcutArguments` 与 `ShortcutBridgeRunner` 新增 `normalizedUNIXSeconds`（|v| ≥ 100_000_000_000 视为毫秒），修复 epoch 毫秒被当秒。
+- 参数与响应上限：新增 32MB 常量；请求 JSON、单个文件参数、响应体、二进制输出均受限；响应声明 `kind=file` 但缺 `.bin` 时显式失败（不再静默成功）。
+- 日志脱敏：`GuestShortcutArguments.redactedParameters/redactedSummary` + `describeValue`；扩展快照、请求日志、guest 输出摘要只记类型/长度（`string(n)`、`text(N chars)`、`url(scheme)`），不再落明文参数与结果。
+- 输入校验：数组里的 `null` 显式报「第 N 项为空」；文件名取 `lastPathComponent`；`open-url` 限制 16KB 且拒绝 `file/javascript/data/vbscript/about`；`bundlePath` 标准化后必须位于主 bundle 内，否则回「动作所在位置无效。」。
+- 资源防护：请求目录最多扫描 64 个文件；超限请求文件直接忽略；`writeBinary` 原子写 + 失败时写 failure envelope；实体查询只在恰好 1 条结果时接受，多结果视为无法解析。
+- 书签回退：`GuestShortcutBackgroundRunner`、`GuestShortcutLogger` 依次尝试 `LCShortcutLogDocBookmark`、`LCLaunchExtensionPrivateDocBookmark`，坏书签不再遮蔽第二个。
+- 其它：`SetGuestArgumentIntent` 写入 trim 后的文本，日志只记 key/类型；`finalize` 默认值解析失败时 `NSLog` 记录 key（不含值）。
+- 测试：新增毫秒时间戳、数组 `null`、「日志不含明文」、响应缺二进制四条断言；`Tests/run-tests.sh` 113 + 62 + 12 + 28 = 215 全过；`scripts/verify.sh` 两 scheme 构建通过。
+- 未修（架构级）：请求/响应 HMAC 互信需要跨进程共享 secret，而同一 app group 内任何 guest 都可读落盘 secret，后台扫描路径也拿不到启动 URL 里的 nonce；需 keychain access group 或协议重设计。

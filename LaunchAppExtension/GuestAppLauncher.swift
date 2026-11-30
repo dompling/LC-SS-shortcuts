@@ -139,6 +139,16 @@ enum GuestAppLauncher {
                 urlToOpen = decodedURL
             }
         }
+        if let urlToOpen {
+            guard urlToOpen.count <= 16_384, let openURL = URL(string: urlToOpen) else {
+                throw GuestShortcutLaunchError("启动链接中的应用网址无效。")
+            }
+            // Reason: these schemes can read local files or execute script in the guest.
+            let blockedSchemes: Set<String> = ["file", "javascript", "data", "vbscript", "about"]
+            if let scheme = openURL.scheme?.lowercased(), blockedSchemes.contains(scheme) {
+                throw GuestShortcutLaunchError("启动链接中的应用网址不受支持。")
+            }
+        }
         guard let bundleId else {
             throw GuestShortcutLaunchError("启动链接缺少应用标识。")
         }

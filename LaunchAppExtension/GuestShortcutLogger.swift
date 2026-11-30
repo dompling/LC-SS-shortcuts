@@ -42,9 +42,10 @@ enum GuestShortcutLogger {
         }
 
         if let groupID, let defaults = UserDefaults(suiteName: groupID) {
-            let bookmark = defaults.data(forKey: "LCShortcutLogDocBookmark")
-                ?? defaults.data(forKey: "LCLaunchExtensionPrivateDocBookmark")
-            if let bookmark {
+            // Reason: try each bookmark so a stale first entry does not hide logs.
+            let candidates = ["LCShortcutLogDocBookmark", "LCLaunchExtensionPrivateDocBookmark"]
+                .compactMap { defaults.data(forKey: $0) }
+            for bookmark in candidates {
                 var stale = false
                 if let docsURL = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
                    docsURL.startAccessingSecurityScopedResource() {
@@ -52,6 +53,7 @@ enum GuestShortcutLogger {
                     let docLogDir = docsURL.appendingPathComponent("ShortcutLogs", isDirectory: true)
                     try? fm.createDirectory(at: docLogDir, withIntermediateDirectories: true)
                     body(docLogDir)
+                    break
                 }
             }
         }

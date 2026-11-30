@@ -39,6 +39,8 @@ struct GuestShortcutTests {
         try testReadTextParameters()
         try testJSONTextRoundTripAndBOM()
         try testDateArrayFileAndEntityCoercion()
+        try testRedactedParametersHideValues()
+        try testResponseDecoderRejectsMissingBinary()
         try testRawResponsePassThrough()
         try testValueSerializerDialogAndCollections()
         try testEntityPropertiesPreserveValues()
@@ -325,6 +327,8 @@ struct GuestShortcutTests {
         expect(fractional == "2026-11-30T09:00:00.500Z", "date text accepts fractional seconds with an offset")
         let native = try GuestShortcutArguments.coerce(Date(timeIntervalSince1970: 0), for: dateField) as? String
         expect(native == "1970-01-01T00:00:00.000Z", "a native Date becomes ISO 8601 text")
+        let milliseconds = try GuestShortcutArguments.coerce(NSNumber(value: 1_700_000_000_000), for: dateField) as? String
+        expect(milliseconds == "2023-11-14T22:13:20.000Z", "millisecond timestamps are not read as seconds")
         expectThrows(
             try GuestShortcutArguments.coerce("明天", for: dateField),
             containing: "日期时间",
@@ -339,8 +343,13 @@ struct GuestShortcutTests {
             defaultValue: nil,
             runtimeType: .array(element: .primitive(2))
         )
-        let list = try GuestShortcutArguments.coerce(["1", 2, NSNull()], for: numberList) as? [Int]
-        expect(list == [1, 2], "array coerces members and drops null entries")
+        let list = try GuestShortcutArguments.coerce(["1", 2], for: numberList) as? [Int]
+        expect(list == [1, 2], "array coerces members")
+        expectThrows(
+            try GuestShortcutArguments.coerce(["1", 2, NSNull()], for: numberList),
+            containing: "第 3 项为空",
+            "array rejects null entries instead of dropping them"
+        )
         let listText = try GuestShortcutArguments.coerce("[1, \"2\"]", for: numberList) as? [Int]
         expect(listText == [1, 2], "array accepts a JSON list text")
         let blankList = try GuestShortcutArguments.coerce("  ", for: numberList) as? [Int]
@@ -459,6 +468,32 @@ struct GuestShortcutTests {
     }
 
     // MARK: - 5. Raw Guest Output Pass-Through
+
+    static func testRedactedParametersHideValues() throws {
+        let summary = GuestShortcutArguments.redactedSummary(["note": "机密文字", "count": 3, "tags": ["a"]])
+        expect(!summary.contains("机密文字"), "redacted summary never contains string values")
+        expect(summary.contains("note=string(4)"), "redacted summary keeps the type and size")
+        expect(summary.contains("count=number"), "redacted summary describes numbers")
+        expect(summary.contains("tags=array(1)"), "redacted summary describes arrays")
+    }
+
+    static func testResponseDecoderRejectsMissingBinary() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let responseURL = dir.appendingPathComponent("r.json")
+        let envelope = "{\"success\":true,\"kind\":\"file\",\"filename\":\"x.bin\",\"typeIdentifier\":\"public.data\"}"
+        try Data(envelope.utf8).write(to: responseURL)
+        let result = try GuestShortcutResponseDecoder.decode(
+            responseURL: responseURL,
+            binaryURL: dir.appendingPathComponent("r.bin")
+        )
+        var message: String?
+        if case .failure(let error)? = result {
+            message = error.message
+        }
+        expect(message?.contains("内容已丢失") == true, "a file response without bytes fails instead of returning empty output")
+    }
 
     static func testRawResponsePassThrough() throws {
         guard #available(macOS 14.0, *) else { return }

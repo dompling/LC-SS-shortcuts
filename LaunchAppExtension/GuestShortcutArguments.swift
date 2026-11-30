@@ -212,7 +212,7 @@ enum GuestShortcutArguments {
                 return formattedISO8601(date)
             }
             if !isBoolean, let number, number.doubleValue.isFinite {
-                return formattedISO8601(Date(timeIntervalSince1970: number.doubleValue))
+                return formattedISO8601(Date(timeIntervalSince1970: normalizedUNIXSeconds(number.doubleValue)))
             }
             throw ArgumentError(message: "「\(label)」需要日期时间，例如 2026-11-30T17:00:00+08:00。")
 
@@ -237,7 +237,9 @@ enum GuestShortcutArguments {
             }
             var result: [Any] = []
             for (index, item) in items.enumerated() {
-                if item is NSNull { continue }
+                if item is NSNull {
+                    throw ArgumentError(message: "「\(label)」的第 \(index + 1) 项为空。")
+                }
                 do {
                     result.append(try coerce(item, kind: member, label: label))
                 } catch let error as ArgumentError {
@@ -260,6 +262,39 @@ enum GuestShortcutArguments {
 
         case .unavailable(let reason):
             throw ArgumentError(message: "「\(label)」暂不支持传参：\(reason)。")
+        }
+    }
+
+    static let maxPayloadBytes = 32 * 1024 * 1024
+
+    /// Seconds and milliseconds are indistinguishable without a magnitude check;
+    /// anything this large can only be a millisecond timestamp in practice.
+    static func normalizedUNIXSeconds(_ value: Double) -> Double {
+        abs(value) >= 100_000_000_000 ? value / 1000 : value
+    }
+
+    /// Replace parameter values with type/size hints so logs never persist user input.
+    static func redactedParameters(_ values: [String: Any]) -> [String: String] {
+        values.reduce(into: [:]) { result, entry in
+            result[entry.key] = describeValue(entry.value)
+        }
+    }
+
+    static func redactedSummary(_ values: [String: Any]) -> String {
+        redactedParameters(values)
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: ",")
+    }
+
+    private static func describeValue(_ value: Any) -> String {
+        switch value {
+        case let text as String: return "string(\(text.count))"
+        case is NSNumber: return "number"
+        case is NSNull: return "null"
+        case let list as [Any]: return "array(\(list.count))"
+        case let dict as [String: Any]: return "dictionary(\(dict.count))"
+        default: return String(describing: type(of: value))
         }
     }
 
@@ -295,7 +330,9 @@ enum GuestShortcutArguments {
                 throw ArgumentError(message: "「\(label)」需要包含 base64 文件的词典。")
             }
             base64 = encoded
-            if let name = dictionary["filename"] as? String, !name.isEmpty { filename = name }
+            if let name = dictionary["filename"] as? String, !name.isEmpty {
+                filename = (name as NSString).lastPathComponent
+            }
             if let type = dictionary["typeIdentifier"] as? String, !type.isEmpty { typeIdentifier = type }
         } else if let text = raw as? String {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -312,8 +349,11 @@ enum GuestShortcutArguments {
         }
 
         let compact = base64.filter { !$0.isWhitespace }
-        guard !compact.isEmpty, Data(base64Encoded: compact) != nil else {
+        guard !compact.isEmpty, let decoded = Data(base64Encoded: compact) else {
             throw ArgumentError(message: "「\(label)」需要文件内容的 Base64 文本。")
+        }
+        guard decoded.count <= maxPayloadBytes else {
+            throw ArgumentError(message: "「\(label)」的文件超过 32MB 上限。")
         }
         return ["base64": compact, "filename": filename, "typeIdentifier": typeIdentifier]
     }
@@ -328,9 +368,14 @@ enum GuestShortcutArguments {
         for field in fields {
             if resolved[field.id] == nil,
                field.kind.isEditable,
-               let defaultText = field.defaultValue,
-               let defaultCoerced = try? coerce(defaultText, for: field) {
-                resolved[field.id] = defaultCoerced
+               let defaultText = field.defaultValue {
+                do {
+                    resolved[field.id] = try coerce(defaultText, for: field)
+                } catch {
+                    // Reason: Tests compile this file without the logger; NSLog still
+                    // reaches the unified log and never contains the default itself.
+                    NSLog("[GuestShortcut] 默认值无法解析 key=%@，已忽略。", field.id)
+                }
             }
             if checkRequired && field.isRequired,
                case .text = field.kind,
@@ -349,7 +394,11 @@ enum GuestShortcutArguments {
     }
 
     static func encodeJSON(_ values: [String: Any]) throws -> Data {
-        try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
+        let data = try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
+        guard data.count <= maxPayloadBytes else {
+            throw ArgumentError(message: "参数内容超过 32MB 上限。")
+        }
+        return data
     }
 
     /// Serialize parameters as JSON text so they can flow between Shortcuts actions as plain values.
@@ -377,8 +426,13 @@ enum GuestShortcutResponseDecoder {
     static func decode(responseURL: URL, binaryURL: URL) throws -> Result<IntentFile?, ArgumentError>? {
         guard FileManager.default.fileExists(atPath: responseURL.path),
               let rawData = try? Data(contentsOf: responseURL),
-              !rawData.isEmpty,
-              let parsed = try? JSONSerialization.jsonObject(with: rawData),
+              !rawData.isEmpty else {
+            return nil
+        }
+        guard rawData.count <= GuestShortcutArguments.maxPayloadBytes else {
+            return .failure(ArgumentError(message: "应用返回的结果超过 32MB 上限。"))
+        }
+        guard let parsed = try? JSONSerialization.jsonObject(with: rawData),
               let dict = parsed as? [String: Any] else {
             return nil
         }
@@ -398,7 +452,10 @@ enum GuestShortcutResponseDecoder {
 
         case "file":
             guard let fileBytes = try? Data(contentsOf: binaryURL) else {
-                return .success(nil)
+                return .failure(ArgumentError(message: "应用返回了文件，但内容已丢失。"))
+            }
+            guard fileBytes.count <= GuestShortcutArguments.maxPayloadBytes else {
+                return .failure(ArgumentError(message: "应用返回的文件超过 32MB 上限。"))
             }
             let typeID = (dict["typeIdentifier"] as? String) ?? ""
             let utType = UTType(typeID) ?? .data
@@ -408,13 +465,13 @@ enum GuestShortcutResponseDecoder {
 
         case "text":
             guard let textValue = dict["value"] as? String else {
-                return .success(nil)
+                return .failure(ArgumentError(message: "应用返回的文本结果为空。"))
             }
             return .success(IntentFile(data: Data(textValue.utf8), filename: "output.txt", type: .plainText))
 
         case "json":
             guard let payload = dict["value"], !(payload is NSNull), JSONSerialization.isValidJSONObject(payload) else {
-                return .success(nil)
+                return .failure(ArgumentError(message: "应用返回的 JSON 结果无效。"))
             }
             let encoded = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
             return .success(IntentFile(data: encoded, filename: "output.json", type: .json))

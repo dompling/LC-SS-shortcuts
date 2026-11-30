@@ -18,11 +18,14 @@ enum GuestShortcutBridge {
     ) async throws -> IntentFile? {
         try Task.checkCancellation()
         if app.id == GuestShortcutCatalog.builtinTestAppID || action.id == GuestShortcutCatalog.builtinTestActionID {
-            GuestShortcutLogger.log("RunAction", "执行内置测试动作: \(action.name) params=\(parameters)")
+            GuestShortcutLogger.log(
+                "RunAction",
+                "执行内置测试动作: \(action.name) params=\(GuestShortcutArguments.redactedSummary(parameters))"
+            )
             GuestShortcutLogger.writeSnapshot([
                 "app": app.name,
                 "action": action.name,
-                "parameters": parameters,
+                "parameters": GuestShortcutArguments.redactedParameters(parameters),
                 "outputKind": "json",
                 "status": "builtin_success"
             ])
@@ -39,7 +42,7 @@ enum GuestShortcutBridge {
         let startTime = Date()
         GuestShortcutLogger.log(
             "RunAction",
-            "开始请求 id=\(requestID) app=\(app.name)(\(app.id)) action=\(action.name)(\(action.intentIdentifier)) openAppWhenRun=\(action.openAppWhenRun) hasDeclaredOutput=\(action.hasDeclaredOutput) openInForeground=\(launchAppIfNeeded) params=\(parameters)"
+            "开始请求 id=\(requestID) app=\(app.name)(\(app.id)) action=\(action.name)(\(action.intentIdentifier)) openAppWhenRun=\(action.openAppWhenRun) hasDeclaredOutput=\(action.hasDeclaredOutput) openInForeground=\(launchAppIfNeeded) params=\(GuestShortcutArguments.redactedSummary(parameters))"
         )
 
         let bridgeRoot = groupContainer.appendingPathComponent("LiveContainer/ShortcutBridge", isDirectory: true)
@@ -100,6 +103,9 @@ enum GuestShortcutBridge {
         ]
 
         let requestData = try JSONSerialization.data(withJSONObject: requestPayload, options: [.sortedKeys])
+        guard requestData.count <= GuestShortcutArguments.maxPayloadBytes else {
+            throw ArgumentError(message: "参数内容超过 32MB 上限。")
+        }
         let callbackString = try makeGuestCallbackString(requestID: requestID)
         let launchURL = try makeLaunchURL(for: app, context: context, requestID: requestID, callbackString: callbackString)
         return try await files.run(requestData: requestData) {

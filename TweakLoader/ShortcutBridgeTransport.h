@@ -4,6 +4,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+static const long long LCShortcutBridgeMaxPayloadBytes = 32LL * 1024 * 1024;
+
 static inline BOOL LCShortcutBridgeSafeRequestIdentifier(NSString * _Nullable requestID) {
     if (requestID.length == 0 || requestID.length > 128) return NO;
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF-_"];
@@ -51,6 +53,7 @@ static inline NSDictionary * _Nullable LCShortcutBridgePendingRequest(NSURL *req
     if (!LCShortcutBridgeSafeRequestIdentifier(requestID)) return nil;
     struct stat info;
     if (lstat(requestURL.fileSystemRepresentation, &info) != 0 || !S_ISREG(info.st_mode)) return nil;
+    if (info.st_size <= 0 || info.st_size > LCShortcutBridgeMaxPayloadBytes) return nil;
     NSData *data = [NSData dataWithContentsOfURL:requestURL];
     NSDictionary *request = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     return [request isKindOfClass:NSDictionary.class] && [request[@"requestId"] isEqual:requestID]
