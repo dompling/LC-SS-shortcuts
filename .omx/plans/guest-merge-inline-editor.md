@@ -188,3 +188,14 @@
   - `LiveContainer.xcodeproj/project.pbxproj`：`GuestWidget/PlaybackIntents.swift` 加入宿主 Sources（`AA…0E/0F`）。
 - 验证：`xcodebuild -scheme GuestWidget` 与 `-scheme LiveContainer`（Debug，generic iOS）均 `BUILD SUCCEEDED`；宿主 `Metadata.appintents` 含 `LiveContainer.GuestWidgetTogglePlaybackIntent`（`openAppWhenRun=false`、AudioStarting 协议），widget appex 元数据含 Toggle/Next/Previous 三个意图。
 - 限制：私有 MediaRemote 不可上架；真机未验证（设备离线、本机无签名身份）；封面与进度只在宿主进程存活时更新；未重新打包 IPA。
+
+## Guest 小组件：可配置「运行 Guest 动作」（2026-11-30 23:30）
+
+- 需求演化：用户确认系统无法原样托管 Guest 的 widget/Live Activity，只接受「选择 Guest App + 动作 + 参数 → 运行」这种 Scriptable 式配置。新增 iOS 17+ 的 `AppIntentConfiguration` 小组件。
+- 数据面：
+  - 新增 `LiveContainerSwiftUI/Utilities/GuestWidgetCatalog.swift`：扩展 `GuestShortcutCatalog.swift` 的宿主侧副本（纯 Foundation），用于解析每个 Guest 的 `Metadata.appintents`。
+  - `GuestWidgetSync` 快照升级：每个 app 增加 `bundleIdentifier` 与 `actions`（intent 标识、bundlePath、mangled/fully-qualified type name、openAppWhenRun、hasDeclaredOutput、字段 id/label/是否必填/类型）。
+- 配置面：`GuestWidget/GuestWidget.swift` 增加 `GuestWidgetRunIntent`（`AppEntity` + `EntityQuery` 动态选项：应用/动作/参数 JSON）、`GuestWidgetRunProvider`、`GuestWidgetRunView`；动作 id 以 `appID/` 前缀校验是否属于所选应用；点击 `Link` 指向 `livecontainer://widget-run?app=…&action=…&params=<base64>`。
+- 执行面：新增 `LiveContainerSwiftUI/Utilities/GuestWidgetRunner.swift`：校验快照中的 app/action/container、计算 Guest 容器路径（private 用 `Documents/Data/Application/<uuid>`，shared 用 app group 的同级路径）、写 `LiveContainer/ShortcutBridge/requests/<uuid>.json`（`requiresForeground=true`，参数为空时用空字典），返回带 `open-url=livecontainer-shortcut://execute?requestId=…` 的启动 URL。`LCTabView.dispatchURL` 识别 `widget-run` 后把该 URL 塞进 `sharedModel.deepLink`，沿既有启动链路拉起 Guest，由 TweakLoader 执行。
+- 验证：`GuestWidget` 与 `LiveContainer` Debug 构建均 `BUILD SUCCEEDED`；`scripts/verify.sh` all green（215 项测试 + 两 scheme）；widget 元数据含 `GuestWidgetRunIntent`、`GuestWidgetAppEntity`/`GuestWidgetActionEntity` 与两个 query，`isDiscoverable=false` 不进入快捷指令动作列表。
+- 限制：配置表单只能选应用/动作/参数 JSON，没有逐字段动态表单；真机未验证；宿主侧目录解析是扩展 catalog 的复制，升级上游时两处需同步。

@@ -45,6 +45,14 @@
 | `LiveContainerSwiftUI/Utilities/NowPlayingMonitor.swift` | 宿主内轮询 `MPNowPlayingInfoCenter`（guest 应用与宿主同进程），把当前曲目写进 app group 并刷新 widget |
 | `GuestWidget/PlaybackIntents.swift` | 编译进 app 与 widget 两个 target 的 `AudioPlaybackIntent`；用私有 `MediaRemote` 的 `MRMediaRemoteSendCommand` 控制正在播放的 guest 应用 |
 | `LiveContainerSwiftUI/Views/AppList/LCAppListView.swift` | `onAppear` 与 `.onChange(of: sharedModel.apps)` 调用 `GuestWidgetSync.update` |
+| `LiveContainerSwiftUI/Utilities/GuestWidgetCatalog.swift` | 宿主侧的 Guest App Intents 目录解析副本（与扩展的 `GuestShortcutCatalog.swift` 同源）；用于把动作/参数描述写进 widget 快照 |
+| `LiveContainerSwiftUI/Utilities/GuestWidgetRunner.swift` | 处理 `livecontainer://widget-run?app=…&action=…&params=…`：按快照校验配置、写 `LiveContainer/ShortcutBridge/requests/<id>.json`、返回带 `open-url` 回调的启动 URL |
+| `LiveContainerSwiftUI/Views/LCTabView.swift` | `dispatchURL` 识别 `widget-run` 并转交给 `GuestWidgetRunner`，再沿原有 `deepLink` 路径启动 Guest |
+
+`GuestWidget` 扩展现在提供两种小组件：
+
+1. 静态「Guest Apps」：应用列表 + 正在播放镜像 + 播放控制。
+2. iOS 17+ 可配置「Guest 动作」：`AppIntentConfiguration` 选择 Guest 应用/动作并填写参数 JSON；点击只打开宿主并转交请求，真正执行仍由 Guest 内的 `TweakLoader` 完成（widget 不能执行 Guest 的 App Intent）。
 
 `project.pbxproj` 里新增的 GuestWidget 对象用 `AA00000000000000000000xx` 前缀（target `…03`、同步组 `…04`、异常集 `…05`、Sources/Frameworks/Resources `…06/07/08`、配置列表与 Debug/Release 配置 `…09/0A/0B`、依赖与代理 `…0C/0D`、产物与嵌入 `…02/01`），并挂到宿主 `Embed Foundation Extensions`。这段改动与上游无关，rebase 时保留即可；上游改 pbxproj 不在我们修改的上游源码文件清单内。
 

@@ -1,14 +1,38 @@
+import AppIntents
 import SwiftUI
 import UIKit
 import WidgetKit
+
+struct GuestWidgetActionField: Codable, Hashable {
+    let id: String
+    let label: String
+    let isRequired: Bool
+    let kind: String
+}
+
+struct GuestWidgetAction: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let intentIdentifier: String
+    let bundlePath: String
+    let mangledTypeName: String?
+    let fullyQualifiedTypeName: String?
+    let openAppWhenRun: Bool
+    let hasDeclaredOutput: Bool
+    let fields: [GuestWidgetActionField]
+}
 
 struct GuestWidgetApp: Codable, Identifiable {
     let folder: String
     let name: String
     let scope: String
     let container: String?
+    let bundleIdentifier: String?
+    let actions: [GuestWidgetAction]?
 
     var id: String { "\(scope):\(folder)" }
+
+    var availableActions: [GuestWidgetAction] { actions ?? [] }
 
     var launchURL: URL? {
         var components = URLComponents()
@@ -434,6 +458,246 @@ private extension View {
     }
 }
 
+
+// MARK: - Configurable "run a guest action" widget (iOS 17+)
+
+@available(iOS 17.0, *)
+struct GuestWidgetAppEntity: AppEntity {
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Guest 应用")
+    static var defaultQuery = GuestWidgetAppQuery()
+
+    var id: String
+    var name: String
+
+    init() {
+        self.id = ""
+        self.name = ""
+    }
+
+    init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)")
+    }
+}
+
+@available(iOS 17.0, *)
+struct GuestWidgetAppQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [GuestWidgetAppEntity] {
+        let apps = GuestWidgetStore.load().apps
+        return identifiers.compactMap { id in
+            apps.first { $0.id == id }.map { GuestWidgetAppEntity(id: $0.id, name: $0.name) }
+        }
+    }
+
+    func suggestedEntities() async throws -> [GuestWidgetAppEntity] {
+        GuestWidgetStore.load().apps.map { GuestWidgetAppEntity(id: $0.id, name: $0.name) }
+    }
+
+    func defaultResult() async -> GuestWidgetAppEntity? {
+        try? await suggestedEntities().first
+    }
+}
+
+@available(iOS 17.0, *)
+struct GuestWidgetActionEntity: AppEntity {
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Guest 动作")
+    static var defaultQuery = GuestWidgetActionQuery()
+
+    var id: String
+    var name: String
+    var appName: String
+
+    init() {
+        self.id = ""
+        self.name = ""
+        self.appName = ""
+    }
+
+    init(id: String, name: String, appName: String) {
+        self.id = id
+        self.name = name
+        self.appName = appName
+    }
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)", subtitle: "\(appName)")
+    }
+}
+
+@available(iOS 17.0, *)
+struct GuestWidgetActionQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [GuestWidgetActionEntity] {
+        let apps = GuestWidgetStore.load().apps
+        var result: [GuestWidgetActionEntity] = []
+        for app in apps {
+            for action in app.availableActions where identifiers.contains(action.id) {
+                result.append(GuestWidgetActionEntity(id: action.id, name: action.name, appName: app.name))
+            }
+        }
+        return result
+    }
+
+    func suggestedEntities() async throws -> [GuestWidgetActionEntity] {
+        GuestWidgetStore.load().apps.flatMap { app in
+            app.availableActions.map {
+                GuestWidgetActionEntity(id: $0.id, name: $0.name, appName: app.name)
+            }
+        }
+    }
+
+    func defaultResult() async -> GuestWidgetActionEntity? {
+        try? await suggestedEntities().first
+    }
+}
+
+@available(iOS 17.0, *)
+struct GuestWidgetRunIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "运行 Guest 动作"
+    static var description = IntentDescription("选择 Guest 应用与动作，点击小组件即可运行。")
+
+    @Parameter(title: "应用")
+    var app: GuestWidgetAppEntity?
+
+    @Parameter(title: "动作")
+    var action: GuestWidgetActionEntity?
+
+    @Parameter(title: "参数（JSON 对象）", description: "例如 {\"message\":\"hello\"}；留空表示不传参数。")
+    var parameters: String?
+
+    init() {}
+}
+
+@available(iOS 17.0, *)
+struct GuestWidgetRunEntry: TimelineEntry {
+    let date: Date
+    let appName: String?
+    let actionName: String?
+    let parameters: String?
+    let launchURL: URL?
+    let issue: String?
+}
+
+@available(iOS 17.0, *)
+struct GuestWidgetRunProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> GuestWidgetRunEntry {
+        GuestWidgetRunEntry(date: Date(), appName: "Spotify", actionName: "播放", parameters: nil, launchURL: URL(string: "livecontainer://"), issue: nil)
+    }
+
+    func snapshot(for configuration: GuestWidgetRunIntent, in context: Context) async -> GuestWidgetRunEntry {
+        entry(for: configuration)
+    }
+
+    func timeline(for configuration: GuestWidgetRunIntent, in context: Context) async -> Timeline<GuestWidgetRunEntry> {
+        Timeline(entries: [entry(for: configuration)], policy: .never)
+    }
+
+    private func entry(for configuration: GuestWidgetRunIntent) -> GuestWidgetRunEntry {
+        let appName = configuration.app?.name
+        let actionName = configuration.action?.name
+        let parameters = configuration.parameters
+
+        guard let app = configuration.app, !app.id.isEmpty else {
+            return GuestWidgetRunEntry(date: Date(), appName: appName, actionName: actionName, parameters: parameters, launchURL: nil, issue: "请在小组件设置中选择应用")
+        }
+        guard let action = configuration.action, !action.id.isEmpty else {
+            return GuestWidgetRunEntry(date: Date(), appName: appName, actionName: actionName, parameters: parameters, launchURL: nil, issue: "请在小组件设置中选择动作")
+        }
+        guard action.id.hasPrefix(app.id + "/") else {
+            return GuestWidgetRunEntry(date: Date(), appName: appName, actionName: actionName, parameters: parameters, launchURL: nil, issue: "动作与应用不匹配，请重新选择")
+        }
+
+        var components = URLComponents()
+        components.scheme = "livecontainer"
+        components.host = "widget-run"
+        var items = [
+            URLQueryItem(name: "app", value: app.id),
+            URLQueryItem(name: "action", value: action.id)
+        ]
+        if let parameters,
+           let data = parameters.data(using: .utf8),
+           !parameters.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "params", value: data.base64EncodedString()))
+        }
+        components.queryItems = items
+        return GuestWidgetRunEntry(
+            date: Date(),
+            appName: appName,
+            actionName: actionName,
+            parameters: parameters,
+            launchURL: components.url,
+            issue: nil
+        )
+    }
+}
+
+@available(iOS 17.0, *)
+struct GuestWidgetRunView: View {
+    let entry: GuestWidgetRunEntry
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Text("Guest 动作")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+
+            if let issue = entry.issue {
+                Text(issue)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(entry.appName ?? "未选择")
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                Text(entry.actionName ?? "未选择动作")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                if let parameters = entry.parameters, !parameters.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(parameters)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if let url = entry.launchURL {
+                Link(destination: url) {
+                    Label("运行", systemImage: "play.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+            }
+        }
+        .padding(12)
+        .widgetBackgroundCompat()
+    }
+}
+
+@available(iOS 17.0, *)
+struct GuestWidgetRun: Widget {
+    let kind = "GuestWidgetRun"
+
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: kind, intent: GuestWidgetRunIntent.self, provider: GuestWidgetRunProvider()) { entry in
+            GuestWidgetRunView(entry: entry)
+        }
+        .configurationDisplayName("Guest 动作")
+        .description("选择 Guest 应用与动作，点击即可运行。")
+        .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
 struct GuestWidget: Widget {
     let kind = "GuestWidget"
 
@@ -451,5 +715,8 @@ struct GuestWidget: Widget {
 struct GuestWidgetBundle: WidgetBundle {
     var body: some Widget {
         GuestWidget()
+        if #available(iOS 17.0, *) {
+            GuestWidgetRun()
+        }
     }
 }
