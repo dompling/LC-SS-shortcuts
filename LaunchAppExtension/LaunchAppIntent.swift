@@ -235,7 +235,7 @@ enum GuestAppLauncher {
 struct LaunchAppIntent: AppIntent {
     static let persistentIdentifier: String = "LaunchAppExtension"
     static var title: LocalizedStringResource { "启动应用" }
-    static var description: IntentDescription { "打开 LiveContainer 中的应用。\n先在 LiveContainer 的应用列表中长按目标应用，进入「添加到主屏幕」并复制启动链接，再将链接粘贴到下方。\n如果要执行应用提供的快捷指令动作，请使用「运行应用动作」。" }
+    static var description: IntentDescription { "打开 LiveContainer 中的应用。\n先在 LiveContainer 的应用列表中长按目标应用，进入「添加到主屏幕」并复制启动链接，再将链接粘贴到下方。\n如果要执行应用提供的快捷指令操作，请使用「执行应用操作」。" }
 
     @Parameter(title: "启动链接", description: "粘贴从 LiveContainer「添加到主屏幕」中复制的链接，不是应用的下载地址。")
     var launchURL: URL

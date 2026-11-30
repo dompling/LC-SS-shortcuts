@@ -43,6 +43,22 @@ enum GuestShortcutArguments {
         try readData(input?.data, fields: fields)
     }
 
+    /// Combine parameter files in list order. The last value wins for duplicate keys.
+    static func mergeData(_ inputs: [Data]) throws -> [String: Any] {
+        guard !inputs.isEmpty else {
+            throw ArgumentError(message: "请至少添加一个「Guest App 参数」的结果。")
+        }
+        var merged: [String: Any] = [:]
+        for (index, data) in inputs.enumerated() {
+            guard let object = try? JSONSerialization.jsonObject(with: data),
+                  let dictionary = object as? [String: Any] else {
+                throw ArgumentError(message: "参数列表的第 \(index + 1) 项不是有效的 JSON 词典，请选择前面「Guest App 参数」的结果。")
+            }
+            merged.merge(dictionary) { _, latest in latest }
+        }
+        return merged
+    }
+
     /// Coerce values coming from Shortcuts Dictionary, Magic Variables, or choice dropdowns into canonical JSON types.
     static func coerce(_ raw: Any, for field: GuestShortcutField) throws -> Any {
         let number = raw as? NSNumber

@@ -31,7 +31,7 @@ struct GuestShortcutTests {
         }
     }
 
-    static func main() throws {
+    static func main() async throws {
         try testBuiltinCatalogAndBooleanChoices()
         try testMetadataExtractionFromTempAppBundle()
         try testCoercionExpectedAndEdgeCases()
@@ -39,6 +39,8 @@ struct GuestShortcutTests {
         try testRawResponsePassThrough()
         try testValueSerializerDialogAndCollections()
         try testEntityPropertiesPreserveValues()
+        try testMergeParameterFiles()
+        try await testMergeIntentOutputRunsWithExistingArguments()
 
         print("GuestShortcutTests summary: \(passed) passed, \(failed) failed.")
         if failed > 0 {
@@ -363,5 +365,62 @@ struct GuestShortcutTests {
         expect(output?[1]["note"] as? String == "备注内容", "non-nil optional entity property retains its value")
         expect(output?[1]["tags"] as? [String] == [], "empty entity array property remains empty")
         expect(output?[0].keys.sorted() == ["id", "name", "note", "tags"], "entity output excludes property wrapper internals")
+    }
+
+    static func testMergeParameterFiles() throws {
+        let inputs = [
+            Data("{\"message\":\"早安\",\"count\":2}".utf8),
+            Data("{\"enabled\":false,\"count\":0}".utf8),
+            Data("{\"mode\":\"strict\",\"endpoint\":\"https://example.com\"}".utf8)
+        ]
+        let merged = try GuestShortcutArguments.mergeData(inputs)
+        expect(merged["message"] as? String == "早安", "merge retains text from an earlier parameter file")
+        expect(merged["count"] as? Int == 0, "later parameter file overrides a duplicate key, including zero")
+        expect(merged["enabled"] as? Bool == false, "merge retains false as a boolean")
+        expect(merged["mode"] as? String == "strict", "merge retains a third parameter file")
+        expect(merged["endpoint"] as? String == "https://example.com", "merge retains URL text verbatim")
+
+        let single = try GuestShortcutArguments.mergeData([Data("{\"message\":\"single\"}".utf8)])
+        expect(single.count == 1 && single["message"] as? String == "single", "one parameter can be merged without filling unrelated defaults")
+        let unicode = try GuestShortcutArguments.mergeData([Data("\u{FEFF}{\"message\":\"a\u{FEFF}b\",\"note\":null}".utf8)])
+        expect(unicode["message"] as? String == "a\u{FEFF}b", "merge accepts UTF-8 BOM without altering text contents")
+        expect(unicode["note"] is NSNull, "merge preserves JSON null")
+
+        expectThrows(try GuestShortcutArguments.mergeData([]), containing: "至少添加一个", "empty merge input is rejected")
+        expectThrows(
+            try GuestShortcutArguments.mergeData([inputs[0], Data("not JSON".utf8)]),
+            containing: "第 2 项",
+            "invalid merge input identifies the failing row"
+        )
+        expectThrows(try GuestShortcutArguments.mergeData([Data("[1,2]".utf8)]), containing: "词典", "merge rejects non-dictionary JSON")
+    }
+
+    static func testMergeIntentOutputRunsWithExistingArguments() async throws {
+        let intent = MergeGuestArgumentsIntent()
+        intent.parameters = [
+            try GuestShortcutArguments.file(["message": "运行测试"]),
+            try GuestShortcutArguments.file(["count": 3]),
+            try GuestShortcutArguments.file(["enabled": false])
+        ]
+        let result = try await intent.perform()
+        guard let file = result.value else {
+            expect(false, "merge intent returns a parameter file")
+            return
+        }
+        let fields = GuestShortcutCatalog.builtinTestApp().actions[0].fields
+        let values = try GuestShortcutArguments.read(file, fields: fields)
+        let resolved = try GuestShortcutArguments.finalize(values, fields: fields, checkRequired: true)
+        expect(resolved["message"] as? String == "运行测试", "merge output plugs into the existing execution parameter reader")
+        expect(resolved["count"] as? Int == 3, "merge intent includes a second selected parameter result")
+        expect(resolved["enabled"] as? Bool == false, "merge intent includes a third selected parameter result")
+        expect(resolved["mode"] as? String == "fast", "execution applies defaults after merging")
+
+        intent.parameters = []
+        do {
+            _ = try await intent.perform()
+            expect(false, "merge intent rejects an empty list")
+        } catch {
+            expect(error.localizedDescription.contains("至少添加一个"), "merge intent rejects an empty list")
+        }
     }
 }

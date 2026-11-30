@@ -138,7 +138,7 @@ struct GuestAppQuery: EntityStringQuery {
 
 @available(iOS 17.0, *)
 struct GuestActionOption: AppEntity {
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "动作"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "操作"
     static let defaultQuery = DefaultGuestActionQuery()
 
     let id: String
@@ -172,7 +172,7 @@ struct DefaultGuestActionQuery: EntityStringQuery {
 
 @available(iOS 17.0, *)
 struct GuestFieldOption: AppEntity {
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "动作参数"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "填写项目"
     static let defaultQuery = DefaultGuestFieldQuery()
 
     let id: String
@@ -217,7 +217,7 @@ struct DefaultGuestFieldQuery: EntityStringQuery {
 
 @available(iOS 17.0, *)
 struct GuestChoiceOption: AppEntity {
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "参数选项值"
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "可选值"
     static let defaultQuery = DefaultGuestChoiceQuery()
 
     let id: String
@@ -261,41 +261,7 @@ struct DefaultGuestChoiceQuery: EntityStringQuery {
     }
 }
 
-// MARK: - Per-Intent Isolated Queries & DynamicOptionsProviders
-
-@available(iOS 17.0, *)
-struct PrepareActionQuery: EntityStringQuery {
-    @IntentParameterDependency<PrepareGuestArgumentsIntent>(\.$app) var intent
-
-    func suggestedEntities() async throws -> [GuestActionOption] {
-        guard let appID = intent?.app.id else { return [] }
-        return GuestShortcutOptions.actions(forAppID: appID)
-    }
-
-    func entities(for identifiers: [String]) async throws -> [GuestActionOption] {
-        let all = GuestShortcutOptions.actions(forAppID: nil)
-        return identifiers.compactMap { id in all.first { $0.id == id } }
-    }
-
-    func entities(matching string: String) async throws -> [GuestActionOption] {
-        let base = try await suggestedEntities()
-        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return base }
-        return base.filter {
-            $0.name.localizedCaseInsensitiveContains(trimmed) || $0.detail.localizedCaseInsensitiveContains(trimmed)
-        }
-    }
-}
-
-@available(iOS 17.0, *)
-struct PrepareFieldOptionsProvider: DynamicOptionsProvider {
-    @IntentParameterDependency<PrepareGuestArgumentsIntent>(\.$action) var intent
-
-    func results() async throws -> [GuestFieldOption] {
-        guard let actionID = intent?.action.id else { return [] }
-        return GuestShortcutOptions.fields(forActionID: actionID)
-    }
-}
+// MARK: - Per-Intent Isolated Queries
 
 @available(iOS 17.0, *)
 struct SetParamActionQuery: EntityStringQuery {
