@@ -115,16 +115,6 @@ struct LCTabView: View {
     }
     
     func dispatchURL(url: URL) {
-        // The GuestWidget extension cannot run guest App Intents itself: it hands
-        // the configuration to the host, which writes the bridge request and then
-        // re-enters the normal guest launch path.
-        if url.host?.lowercased() == "widget-run" {
-            sharedModel.selectedTab = .apps
-            if let launchURL = GuestWidgetRunner.prepareLaunch(from: url) {
-                sharedModel.deepLink = launchURL
-            }
-            return
-        }
         repeat {
             if url.isFileURL {
                 sharedModel.selectedTab = .apps
